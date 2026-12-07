@@ -6,6 +6,8 @@
   "scripts": {
     "start": "node --no-warnings --import tsx src/server/daemon.ts",
     "dev": "node --no-warnings --import tsx src/server/daemon.ts",
+    "dev:web": "npm --prefix web run dev",
+    "build:web": "npm --prefix web run build",
     "cli": "node --no-warnings --import tsx src/cli/scilab-cli.ts",
     "typecheck": "tsc --noEmit",
     "test:e2e": "node --no-warnings --import tsx tests/verify-e2e.ts"

@@ -7,10 +7,12 @@
 ```bash
 cd /home/antigravity/pi-scilab
 npm install
+npm --prefix web install
+npm run build:web
 npm start
 ```
 
-启动后在浏览器访问 `http://localhost:3456`。
+前端采用 **Vue 3 + Vite + TypeScript**（源码位于 `web/`，编译至 `public/`），如需热重载开发可同时运行 `npm run dev:web`（自动代理 `/api` 至后端 `3456` 端口）。
 
 ## 常用命令
 

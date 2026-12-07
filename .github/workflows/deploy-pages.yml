@@ -1,4 +1,4 @@
-name: Deploy Pi-SciLab Web Preview to GitHub Pages
+name: Deploy Pi-SciLab Vue 3 App to GitHub Pages
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build-and-deploy:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -24,10 +24,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Vue 3 Frontend Dependencies
+        run: npm --prefix web ci
+
+      - name: Build Vue 3 Production Bundle
+        run: npm --prefix web run build
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
-      - name: Upload public/ Artifact
+      - name: Upload Built public/ Artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: "./public"
