@@ -18,6 +18,8 @@ const CATEGORY_LABELS = {
 const state = {
   space: "lab",
   memberId: "chen",
+  authenticated: false,
+  authMember: null,
   activeTab: "kanban",
   paperFilter: "all",
   bootstrap: null,
@@ -52,6 +54,7 @@ function showToast(msg) {
 
 async function api(path, options = {}) {
   const res = await fetch(path, {
+    credentials: "same-origin",
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options
   });
@@ -62,7 +65,12 @@ async function api(path, options = {}) {
   } catch {
     throw new Error(`HTTP ${res.status}: ${text.slice(0, 120)}`);
   }
-  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(data?.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.authRequired = Boolean(data?.authRequired);
+    throw err;
+  }
   return data;
 }
 
@@ -87,6 +95,10 @@ function closeModal() {
 
 async function refreshAll() {
   await loadBootstrap();
+  if (state.space === "personal" && !state.authenticated) {
+    state.space = "lab";
+    await loadBootstrap();
+  }
   await Promise.all([
     loadKanban(),
     loadPapers(),
@@ -101,14 +113,24 @@ async function refreshAll() {
 async function loadBootstrap() {
   const data = await api(`/api/bootstrap?${qParams()}`);
   state.bootstrap = data;
-
-  const sel = $("memberSelect");
-  if (sel.options.length === 0) {
-    sel.innerHTML = data.members
-      .map((m) => `<option value="${esc(m.id)}">${esc(m.name)} (${esc(m.role.split("·")[0].trim())})</option>`)
-      .join("");
+  state.authenticated = Boolean(data.authenticated);
+  state.authMember = data.authMember || null;
+  if (state.authMember) {
+    state.memberId = state.authMember.id;
   }
-  sel.value = state.memberId;
+
+  const authBtn = $("authAccountBtn");
+  if (authBtn) {
+    if (state.authenticated && state.authMember) {
+      authBtn.textContent = `👤 ${state.authMember.name} · 账号`;
+      authBtn.classList.add("btn-primary");
+      authBtn.classList.remove("btn-secondary");
+    } else {
+      authBtn.textContent = "🔐 登录成员账号";
+      authBtn.classList.remove("btn-primary");
+      authBtn.classList.add("btn-secondary");
+    }
+  }
 
   const pi = data.piStatus;
   const llm = data.llmConfig;
@@ -137,11 +159,15 @@ async function loadBootstrap() {
   $("spacePersonalBtn").classList.toggle("active", state.space === "personal");
   $("spaceLabBtn").classList.toggle("active", state.space === "lab");
 
-  const memberName = data.currentMember?.name || state.memberId;
+  const memberName = state.authMember?.name || "未登录访客";
   $("spaceBannerText").innerHTML =
     state.space === "lab"
-      ? `🌐 当前处于 <strong>课题组公共空间（Lab Commons）</strong>：展示全组推荐文献、共享综述、公共看板与同门求助动态。`
-      : `🔒 当前处于 <strong>${esc(memberName)} 的个人空间（Personal）</strong>：未公开的草稿、精读与个人进度仅自己可见，可随时一键推荐至公共空间。`;
+      ? `🌐 当前处于 <strong>课题组公共空间（Lab Commons）</strong>：${
+          state.authenticated
+            ? `已登录为 <strong>${esc(memberName)}</strong>，展示全组推荐文献、共享综述与公共看板。`
+            : `当前为公共只读浏览模式，点击右上角「🔐 登录成员账号」可进入受保护的个人私密空间。`
+        }`
+      : `🔒 当前处于 <strong>${esc(memberName)} 的受保护个人空间（Personal）</strong>：经 HttpOnly Session 鉴权隔离，仅本人可见，可随时一键推荐至公共空间。`;
 
   $("spaceMetricsSummary").textContent =
     `文献:${data.counts.papers}(闭源:${data.counts.closedPapers}/已解析PDF:${data.counts.parsedPdfPapers || 0}) · 知识库:${data.counts.kbEntries} · 订阅:${data.counts.subscriptions}`;
@@ -794,6 +820,10 @@ async function loadWeCom() {
         ? "Webhook 实时推送"
         : "本地预览总线 (待填 Webhook/CLI)";
   $("wecomModeBadge").textContent = modeLabel;
+  const cbBadge = $("wecomCallbackBadge");
+  if (cbBadge) {
+    cbBadge.textContent = st.callbackConfigured ? "真实加密回调已就绪" : "支持 /mode lit (模拟就绪)";
+  }
   $("wecomWebhookInput").value = data.config.webhookUrl || "";
   $("wecomGroupInput").value = data.config.targetGroup || "AI算法实验室组会群";
   $("wecomCliChk").checked = Boolean(data.config.cliEnabled);
@@ -818,8 +848,16 @@ async function loadWeCom() {
 
 // ---------- EVENT LISTENERS ----------
 function initListeners() {
-  // Space Switcher
+  // Space Switcher (enforces real authentication before entering Personal Space)
   $("spacePersonalBtn").addEventListener("click", async () => {
+    if (!state.authenticated) {
+      showToast("请先登录课题组成员账号，再进入受保护的个人私密空间");
+      openAuthModal(() => {
+        state.space = "personal";
+        refreshAll();
+      });
+      return;
+    }
     const prev = state.space;
     state.space = "personal";
     try {
@@ -840,18 +878,8 @@ function initListeners() {
     }
   });
 
-  // Member Switcher
-  $("memberSelect").addEventListener("change", async (e) => {
-    const prev = state.memberId;
-    state.memberId = e.target.value;
-    try {
-      await refreshAll();
-    } catch (err) {
-      state.memberId = prev;
-      e.target.value = prev;
-      showToast(`切换研究者失败: ${err.message}`);
-    }
-  });
+  // Member Account Auth Modal
+  $("authAccountBtn")?.addEventListener("click", () => openAuthModal());
 
   // Navigation Tabs
   document.querySelectorAll(".nav-tab").forEach((tab) => {
@@ -1116,7 +1144,7 @@ function initListeners() {
     await refreshAll();
   });
 
-  // WeCom Config & Test Push
+  // WeCom Config, Callback & Bidirectional @Bot Simulator
   $("wecomConfigForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     await api("/api/wecom/config", {
@@ -1124,11 +1152,48 @@ function initListeners() {
       body: JSON.stringify({
         webhookUrl: $("wecomWebhookInput").value,
         targetGroup: $("wecomGroupInput").value,
-        cliEnabled: $("wecomCliChk").checked
+        cliEnabled: $("wecomCliChk").checked,
+        callbackToken: $("wecomCallbackTokenInput")?.value.trim() || undefined,
+        encodingAesKey: $("wecomAesKeyInput")?.value.trim() || undefined,
+        botSecret: $("wecomBotSecretInput")?.value.trim() || undefined
       })
     });
-    showToast("企业微信配置已保存");
+    showToast("企业微信推送与回调配置已保存");
     await loadWeCom();
+  });
+
+  document.querySelectorAll("[data-sim-cmd]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("wecomSimInput").value = btn.dataset.simCmd;
+    });
+  });
+
+  $("wecomInboundSimForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const out = $("wecomSimOutput");
+    const btn = $("wecomSimBtn");
+    btn.disabled = true;
+    btn.textContent = "执行中...";
+    out.classList.remove("hidden");
+    out.textContent = "正在路由 @Pi-SciLab 双向指令...";
+    try {
+      const res = await api("/api/wecom/inbound", {
+        method: "POST",
+        body: JSON.stringify({
+          text: $("wecomSimInput").value,
+          source: "simulator",
+          pushReply: true
+        })
+      });
+      out.textContent = `[指令: ${res.record.command}] ${res.replyTitle}\n\n${res.replyMarkdown}`;
+      showToast(`双向指令 ${res.record.command} 执行完成并已同步 Outbox`);
+      await refreshAll();
+    } catch (err) {
+      out.textContent = `执行失败: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "⚡ 发送指令";
+    }
   });
 
   $("wecomTestPushBtn").addEventListener("click", async () => {
@@ -1398,6 +1463,154 @@ async function openLlmSettingsModal() {
   } catch (err) {
     openModal("加载配置失败", `<p>${esc(err.message)}</p>`);
   }
+}
+
+function openAuthModal(onSuccess) {
+  const members = state.bootstrap?.members || [];
+  const defaultHint = state.bootstrap?.defaultPasscodeHint;
+
+  if (state.authenticated && state.authMember) {
+    const m = state.authMember;
+    openModal(
+      `👤 当前登录成员：${m.name}`,
+      `
+        <div class="sub-item" style="margin-bottom:12px;">
+          <div><strong>${esc(m.name)}</strong> (${esc(m.id)}) · ${esc(m.role)}</div>
+          <div class="muted-small">研究方向：${esc(m.researchFocus)}</div>
+          <div class="paper-tags-row" style="margin-top:4px;">
+            ${(m.skills || []).map((s) => `<span class="mini-tag">${esc(s)}</span>`).join("")}
+          </div>
+        </div>
+        <form id="changePwdForm" class="stacked-form">
+          <h4>🔑 修改个人登录密码</h4>
+          <input id="oldPwdInput" class="input-text" type="password" placeholder="当前密码" required />
+          <input id="newPwdInput" class="input-text" type="password" placeholder="新密码（至少 4 位）" required />
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" type="submit">保存新密码</button>
+            <button id="logoutBtn" class="btn btn-secondary btn-sm" type="button">🚪 退出登录</button>
+          </div>
+        </form>
+      `
+    );
+
+    $("changePwdForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await api("/api/auth/change-password", {
+          method: "POST",
+          body: JSON.stringify({
+            oldPassword: $("oldPwdInput").value,
+            newPassword: $("newPwdInput").value
+          })
+        });
+        showToast("密码修改成功！");
+        closeModal();
+      } catch (err) {
+        showToast(`修改失败: ${err.message}`);
+      }
+    });
+
+    $("logoutBtn").addEventListener("click", async () => {
+      await api("/api/auth/logout", { method: "POST", body: JSON.stringify({}) });
+      state.authenticated = false;
+      state.authMember = null;
+      state.space = "lab";
+      closeModal();
+      showToast("已安全退出登录，当前返回课题组公共空间");
+      await refreshAll();
+    });
+    return;
+  }
+
+  openModal(
+    "🔐 课题组成员登录 / 注册 (Milestone 2 真实鉴权)",
+    `
+      <form id="loginMemberForm" class="stacked-form">
+        <p class="muted-small">登录后可安全访问个人私密文献、草稿笔记与个人看板，彻底防止局域网/公网下的越权查看。${
+          defaultHint ? `（初始化演示口令：<code>${esc(defaultHint)}</code>，登录后请及时修改）` : ""
+        }</p>
+        <label class="field-label">选择课题组成员</label>
+        <select id="loginMemberSel" class="input-select">
+          ${members
+            .map((m) => `<option value="${esc(m.id)}">${esc(m.name)} (${esc(m.id)} · ${esc(m.role.split("·")[0].trim())})</option>`)
+            .join("")}
+        </select>
+        <label class="field-label">登录密码</label>
+        <input id="loginPwdInput" class="input-text" type="password" placeholder="请输入密码" value="${defaultHint ? esc(defaultHint) : ""}" required />
+        <button id="loginSubmitBtn" class="btn btn-primary" type="submit">🔓 登录并解锁个人空间</button>
+      </form>
+
+      <details style="margin-top:14px;">
+        <summary class="muted-small" style="cursor:pointer;">➕ 新同学入组？点击注册新成员账号</summary>
+        <form id="registerMemberForm" class="stacked-form" style="margin-top:8px;">
+          <div class="form-row-2">
+            <input id="regIdInput" class="input-text" type="text" placeholder="账号 ID（英文，如 wang）" required />
+            <input id="regNameInput" class="input-text" type="text" placeholder="姓名（如 王同学）" required />
+          </div>
+          <div class="form-row-2">
+            <input id="regRoleInput" class="input-text" type="text" placeholder="年级/角色（如 研一 · AI4SE）" />
+            <input id="regWecomInput" class="input-text" type="text" placeholder="企业微信 UserID（可选）" />
+          </div>
+          <input id="regFocusInput" class="input-text" type="text" placeholder="研究方向（如 Code Agent, RL）" />
+          <input id="regSkillsInput" class="input-text" type="text" placeholder="擅长技能，逗号分隔（用于同门求助自动匹配）" />
+          <input id="regPwdInput" class="input-text" type="password" placeholder="设置登录密码（至少 4 位）" required />
+          <button class="btn btn-secondary" type="submit">注册并自动登录</button>
+        </form>
+      </details>
+    `
+  );
+
+  $("loginMemberForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          memberId: $("loginMemberSel").value,
+          password: $("loginPwdInput").value
+        })
+      });
+      state.authenticated = true;
+      state.authMember = res.member;
+      state.memberId = res.member.id;
+      closeModal();
+      showToast(`欢迎回来，${res.member.name}！`);
+      if (onSuccess) onSuccess();
+      else await refreshAll();
+    } catch (err) {
+      showToast(`登录失败: ${err.message}`);
+    }
+  });
+
+  $("registerMemberForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api("/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          id: $("regIdInput").value,
+          name: $("regNameInput").value,
+          role: $("regRoleInput").value,
+          wecomUserId: $("regWecomInput").value,
+          researchFocus: $("regFocusInput").value,
+          skills: $("regSkillsInput").value
+            .split(/[,，]/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+          password: $("regPwdInput").value
+        })
+      });
+      state.authenticated = true;
+      state.authMember = res.member;
+      state.memberId = res.member.id;
+      closeModal();
+      showToast(`注册成功，欢迎 ${res.member.name} 加入课题组！`);
+      if (onSuccess) onSuccess();
+      else await refreshAll();
+    } catch (err) {
+      showToast(`注册失败: ${err.message}`);
+    }
+  });
 }
 
 initListeners();

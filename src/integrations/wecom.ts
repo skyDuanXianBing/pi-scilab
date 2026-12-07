@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import crypto from "node:crypto";
 import type { SciLabStore, WeComOutboxRecord } from "../core/sqlite-md-kb.ts";
+import { maskSecret } from "../core/llm-config.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -9,6 +10,21 @@ export interface WeComConfig {
   webhookUrl: string;
   cliEnabled: boolean;
   targetGroup: string;
+  callbackToken: string;
+  encodingAesKey: string;
+  botSecret: string;
+}
+
+export interface PublicWeComConfig {
+  webhookUrl: string;
+  cliEnabled: boolean;
+  targetGroup: string;
+  hasCallbackToken: boolean;
+  callbackTokenMasked: string;
+  hasEncodingAesKey: boolean;
+  encodingAesKeyMasked: string;
+  hasBotSecret: boolean;
+  botSecretMasked: string;
 }
 
 export interface WeComPushInput {
@@ -21,6 +37,7 @@ export interface WeComStatus {
   cliInstalled: boolean;
   cliVersion: string | null;
   webhookConfigured: boolean;
+  callbackConfigured: boolean;
   cliEnabled: boolean;
   targetGroup: string;
   activeMode: "wecom_cli" | "webhook" | "local_preview";
@@ -46,11 +63,38 @@ export class WeComAdapter {
       targetGroup:
         this.store.getSetting("wecom_target_group") ||
         process.env.WECOM_TARGET_GROUP ||
-        "AI算法实验室组会群"
+        "AI算法实验室组会群",
+      callbackToken:
+        this.store.getSetting("wecom_callback_token") ||
+        process.env.WECOM_CALLBACK_TOKEN ||
+        "",
+      encodingAesKey:
+        this.store.getSetting("wecom_encoding_aes_key") ||
+        process.env.WECOM_ENCODING_AES_KEY ||
+        "",
+      botSecret:
+        this.store.getSetting("wecom_bot_secret") ||
+        process.env.WECOM_BOT_SECRET ||
+        ""
     };
   }
 
-  public updateConfig(patch: Partial<WeComConfig>): WeComConfig {
+  public getPublicConfig(): PublicWeComConfig {
+    const cfg = this.getConfig();
+    return {
+      webhookUrl: cfg.webhookUrl,
+      cliEnabled: cfg.cliEnabled,
+      targetGroup: cfg.targetGroup,
+      hasCallbackToken: cfg.callbackToken.length > 0,
+      callbackTokenMasked: maskSecret(cfg.callbackToken),
+      hasEncodingAesKey: cfg.encodingAesKey.length > 0,
+      encodingAesKeyMasked: maskSecret(cfg.encodingAesKey),
+      hasBotSecret: cfg.botSecret.length > 0,
+      botSecretMasked: maskSecret(cfg.botSecret)
+    };
+  }
+
+  public updateConfig(patch: Partial<WeComConfig>): PublicWeComConfig {
     if (patch.webhookUrl !== undefined) {
       this.store.setSetting("wecom_webhook_url", patch.webhookUrl.trim());
     }
@@ -60,7 +104,16 @@ export class WeComAdapter {
     if (patch.targetGroup !== undefined) {
       this.store.setSetting("wecom_target_group", patch.targetGroup.trim());
     }
-    return this.getConfig();
+    if (patch.callbackToken !== undefined && !patch.callbackToken.includes("***")) {
+      this.store.setSetting("wecom_callback_token", patch.callbackToken.trim());
+    }
+    if (patch.encodingAesKey !== undefined && !patch.encodingAesKey.includes("***")) {
+      this.store.setSetting("wecom_encoding_aes_key", patch.encodingAesKey.trim());
+    }
+    if (patch.botSecret !== undefined && !patch.botSecret.includes("***")) {
+      this.store.setSetting("wecom_bot_secret", patch.botSecret.trim());
+    }
+    return this.getPublicConfig();
   }
 
   public async detectCli(): Promise<{ installed: boolean; version: string | null }> {
@@ -87,6 +140,7 @@ export class WeComAdapter {
       cliInstalled: cli.installed,
       cliVersion: cli.version,
       webhookConfigured: cfg.webhookUrl.length > 0,
+      callbackConfigured: cfg.callbackToken.length > 0 && cfg.encodingAesKey.length > 0,
       cliEnabled: cfg.cliEnabled,
       targetGroup: cfg.targetGroup,
       activeMode

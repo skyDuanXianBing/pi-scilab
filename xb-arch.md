@@ -128,9 +128,9 @@
 - ✅ 已实现 `src/core/llm-config.ts` 与 Web 设置向导（`GET/POST /api/settings/llm`, `POST /api/settings/llm/test`），支持 DeepSeek / OpenAI / Anthropic / Google / 本地 Ollama / 自定义 OpenAI 兼容网关与 `OPENALEX_API_KEY`，直接热注入 Pi 1.8 `ModelRuntime` 且密钥脱敏存储、提供 `.env` 一键导出。
 - ✅ 已实现控制面/计算面分离的 `scripts/parse_pdf.py` + `src/core/pdf-pipeline.ts`（优先 MinerU → PyMuPDF → pypdf → 内置兜底）与 Zotero `.bib` 批量导入（`POST /api/papers/parse-pdf`, `POST /api/papers/import-zotero` 及 Pi 工具 `lit_parse_pdf`, `lit_import_zotero_bib`），支持将闭源期刊全文与实验表格还原为 Markdown、通过 `paper-extractor` Subagent 抽取精确数值指标并自动汇入 `Dataset × Metric × Baseline` 对比矩阵。
 
-### Milestone 2：企业微信真机联调 + 真实账号权限（完善 #11, #40, #41）
-- 在实验室服务器执行 `wecom-cli auth init` 或绑定真实群机器人 Webhook，打通「定期推送 + 群内 `@机器人` 触发 `/mode lit` 查询」双向闭环。
-- 增加轻量成员登录鉴权（替代当前演示用下拉切换），确保个人私密空间在局域网/公网部署下的真实安全隔离。
+### Milestone 2：企业微信真机联调 + 真实账号权限（完善 #11, #40, #41）✅ 已完成 (v0.3)
+- ✅ 已实现标准企业微信回调协议加解密（`SHA1` 验签 + `AES-256-CBC` PKCS#7 解密，零外部依赖）与双向 `@机器人` 指令路由器（`src/integrations/wecom-inbound.ts`：`GET/POST /api/wecom/callback` + `POST /api/wecom/inbound`），支持群内 `@Pi-SciLab /mode lit`、`/kb`、`/help`、`/sub`、`/status`，并提供 Web 端交互式联调模拟器与 `.github/workflows/lit-radar-cron.yml` 定时巡检工作流。
+- ✅ 已实现基于 Node 22 `scrypt` 密码哈希与持久化 `HttpOnly Cookie / Bearer Token` 会话的轻量成员登录鉴权（`src/core/auth.ts` + `/api/auth/{login,logout,register,change-password,me}`），彻底替代演示用下拉切换，严格拦截未登录（401）与跨成员伪造 `?memberId` 越权访问/公开私密空间（403）。
 
 ### Milestone 3：单机 RTX 3090 轻量实验闭环（完善 #17–#30）
 - 借鉴 `pi-autoresearch`，新增 Python Runner + `exp_preflight`（20-step 显存/步速预检门禁）、断点自动续训封装、Loss 流实时推送至看板 Widget 与企微告警，以及基于 `runs.jsonl` 的自动 Matplotlib 消融报表生成。

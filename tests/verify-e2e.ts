@@ -10,6 +10,8 @@ import { seedLabDatabaseIfEmpty } from "../src/core/seed-data.ts";
 import { searchLiteratureCombined, fetchRelatedPapers } from "../src/core/lit-provider.ts";
 import { generateDeepSynthesis } from "../src/core/synthesis-engine.ts";
 import { WeComAdapter } from "../src/integrations/wecom.ts";
+import { computeWeComSignature, encryptWeComMessage } from "../src/integrations/wecom-inbound.ts";
+import { DEFAULT_LAB_PASSCODE } from "../src/core/auth.ts";
 import { createSciLabApp } from "../src/server/daemon.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -327,6 +329,151 @@ async function main() {
 
       console.log(
         `PASS 6: Milestone 1 verified (LLM/OpenAlex key masking, PyMuPDF table extraction=${parseJson.tableCount}, exact 52.4% metric in synthesis matrix, Zotero .bib + attached PDF auto-parse).`
+      );
+
+      // 7. Verify Milestone 2: Real Member Auth, Anti-Spoofing Isolation & Bidirectional WeCom Encrypted Callback
+      const unauthPersonalKb = await fetch(`${baseUrl}/api/kb?space=personal&memberId=chen`);
+      assert.equal(unauthPersonalKb.status, 401, "Unauthenticated access to personal KB must return 401");
+
+      const badLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ memberId: "chen", password: "wrong-password" })
+      });
+      assert.equal(badLoginRes.status, 401, "Wrong password must return 401");
+
+      const chenLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ memberId: "chen", password: DEFAULT_LAB_PASSCODE })
+      });
+      assert.equal(chenLoginRes.status, 200);
+      assert.ok(chenLoginRes.headers.get("set-cookie")?.includes("scilab_session="), "Expected HttpOnly session cookie");
+      const chenLoginJson = (await chenLoginRes.json()) as { token: string; member: { id: string } };
+      assert.equal(chenLoginJson.member.id, "chen");
+
+      // Chen creates a private note
+      const privNoteRes = await fetch(`${baseUrl}/api/kb`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${chenLoginJson.token}`
+        },
+        body: JSON.stringify({
+          title: "陈师兄加密构想 SECRET_M2_DRAFT",
+          category: "idea_note",
+          contentMd: "仅陈师兄本人登录可见的私密构想。",
+          tags: ["M2-Secret"],
+          visibility: "private"
+        })
+      });
+      assert.equal(privNoteRes.status, 201);
+      const privNoteJson = (await privNoteRes.json()) as { entry: { id: string } };
+
+      // Lin logs in and tries to spoof ?memberId=chen to read or promote Chen's private note
+      const linLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ memberId: "lin", password: DEFAULT_LAB_PASSCODE })
+      });
+      assert.equal(linLoginRes.status, 200);
+      const linLoginJson = (await linLoginRes.json()) as { token: string };
+
+      const spoofKbRes = await fetch(`${baseUrl}/api/kb?space=personal&memberId=chen&q=SECRET_M2_DRAFT`, {
+        headers: { Authorization: `Bearer ${linLoginJson.token}` }
+      });
+      assert.equal(spoofKbRes.status, 200);
+      const spoofKbJson = (await spoofKbRes.json()) as { entries: unknown[] };
+      assert.equal(spoofKbJson.entries.length, 0, "Spoofing ?memberId=chen leaked Chen's private KB to Lin!");
+
+      const hijackPromoteRes = await fetch(`${baseUrl}/api/kb/${encodeURIComponent(privNoteJson.entry.id)}/promote`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${linLoginJson.token}`
+        },
+        body: JSON.stringify({ targetVisibility: "lab_public" })
+      });
+      assert.equal(hijackPromoteRes.status, 403, "Lin promoting Chen's private note must return 403 Forbidden");
+
+      // Register a new grad student account with unique skill & verify auto-matching
+      const regRes = await fetch(`${baseUrl}/api/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: "wang",
+          name: "王同学",
+          role: "研一 · 高效算子",
+          researchFocus: "GPU Kernel Optimization",
+          skills: ["Triton 算子优化", "FP8 量化"],
+          password: "wang-secret-pass"
+        })
+      });
+      assert.equal(regRes.status, 201);
+
+      // Configure real WeCom Callback Token + 43-char AES key (32 bytes base64 without '=')
+      const testToken = "scilab_wecom_token_2025";
+      const testAesKey = Buffer.from("0123456789abcdef0123456789abcdef").toString("base64").replace(/=+$/, "");
+      const wcCfgRes = await fetch(`${baseUrl}/api/wecom/config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callbackToken: testToken, encodingAesKey: testAesKey })
+      });
+      assert.equal(wcCfgRes.status, 200);
+
+      // Test GET /api/wecom/callback official handshake verification (SHA1 + AES-256-CBC)
+      const ts = "1733500000";
+      const nonce = "987654";
+      const echostr = encryptWeComMessage(testAesKey, "wecom_echo_verified_ok", "ww_corp_test");
+      const echoSig = computeWeComSignature(testToken, ts, nonce, echostr);
+      const verifyUrl = `${baseUrl}/api/wecom/callback?msg_signature=${encodeURIComponent(echoSig)}&timestamp=${ts}&nonce=${nonce}&echostr=${encodeURIComponent(echostr)}`;
+      const verifyRes = await fetch(verifyUrl);
+      assert.equal(verifyRes.status, 200);
+      assert.equal(await verifyRes.text(), "wecom_echo_verified_ok");
+
+      // Tampered signature must be rejected with 403
+      const badVerifyRes = await fetch(
+        `${baseUrl}/api/wecom/callback?msg_signature=bad_sig&timestamp=${ts}&nonce=${nonce}&echostr=${encodeURIComponent(echostr)}`
+      );
+      assert.equal(badVerifyRes.status, 403);
+
+      // Test POST /api/wecom/callback encrypted XML @Bot command -> `/mode lit sparse attention`
+      const xmlInner = `<xml><FromUserName><![CDATA[lin]]></FromUserName><Content><![CDATA[@Pi-SciLab /mode lit sparse attention]]></Content></xml>`;
+      const encryptedXml = encryptWeComMessage(testAesKey, xmlInner, "ww_corp_test");
+      const postSig = computeWeComSignature(testToken, ts, nonce, encryptedXml);
+      const cbPostRes = await fetch(
+        `${baseUrl}/api/wecom/callback?msg_signature=${encodeURIComponent(postSig)}&timestamp=${ts}&nonce=${nonce}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/xml" },
+          body: `<xml><Encrypt><![CDATA[${encryptedXml}]]></Encrypt></xml>`
+        }
+      );
+      assert.equal(cbPostRes.status, 200);
+      const cbPostJson = (await cbPostRes.json()) as {
+        ok: boolean;
+        record: { command: string };
+        replyMarkdown: string;
+      };
+      assert.equal(cbPostJson.ok, true);
+      assert.equal(cbPostJson.record.command, "/mode lit");
+      assert.ok(cbPostJson.replyMarkdown.includes("OpenAlex"), "Expected live /mode lit reply");
+
+      // Test /help inbound routing matches newly registered member 王同学 (Triton 算子优化)
+      const simHelpRes = await fetch(`${baseUrl}/api/wecom/inbound`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${chenLoginJson.token}`
+        },
+        body: JSON.stringify({ text: "@Pi-SciLab /help Triton 算子优化报错", source: "simulator" })
+      });
+      assert.equal(simHelpRes.status, 200);
+      const simHelpJson = (await simHelpRes.json()) as { replyTitle: string };
+      assert.ok(simHelpJson.replyTitle.includes("王同学"), `Expected 王同学 match, got ${simHelpJson.replyTitle}`);
+
+      console.log(
+        "PASS 7: Milestone 2 verified (401/403 personal-space isolation, anti-spoofing, new member registration, WeCom SHA1+AES-256-CBC callback handshake & encrypted @Bot /mode lit + /help routing)."
       );
     } finally {
       app.close();

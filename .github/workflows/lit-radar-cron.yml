@@ -1,0 +1,33 @@
+name: Pi-SciLab Literature Radar Cron
+
+on:
+  schedule:
+    # Every Monday and Thursday at 09:00 Asia/Shanghai (01:00 UTC)
+    - cron: "0 1 * * 1,4"
+  workflow_dispatch:
+
+jobs:
+  lit-radar-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Pi-SciLab
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Sync Literature Subscriptions & Push WeCom Digest
+        env:
+          WECOM_WEBHOOK_URL: ${{ secrets.WECOM_WEBHOOK_URL }}
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
+          WECOM_TARGET_GROUP: ${{ vars.WECOM_TARGET_GROUP || 'AI算法实验室组会群' }}
+        run: npm run cli -- sync-subscriptions

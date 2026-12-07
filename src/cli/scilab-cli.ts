@@ -112,6 +112,50 @@ async function main() {
       return;
     }
 
+    if (cmd === "sync-subscriptions") {
+      const wecom = new WeComAdapter(store);
+      const subs = store.listSubscriptions("lab", "chen");
+      const summary: Array<{ id: string; name: string; fetched: number; newCount: number }> = [];
+      for (const sub of subs) {
+        const res = await searchLiteratureCombined({
+          query: sub.query,
+          limit: 5,
+          includeClosedJournals: sub.includeClosedJournals,
+          ownerId: sub.ownerId
+        });
+        let newCount = 0;
+        for (const p of res.papers) {
+          if (!store.getPaper(p.id)) newCount += 1;
+          store.savePaper({
+            ...p,
+            visibility: sub.visibility,
+            recommendedBy: sub.visibility === "lab_public" ? sub.ownerId : null,
+            recommendReason: sub.visibility === "lab_public" ? `来自定期订阅「${sub.name}」` : null
+          });
+        }
+        store.saveSubscription({
+          ...sub,
+          lastRunAt: new Date().toISOString(),
+          lastNewCount: newCount
+        });
+        if (sub.wecomPush && res.papers.length > 0) {
+          await wecom.pushMarkdown({
+            title: `📡 定期巡检速递：${sub.name}`,
+            markdownBody: res.papers
+              .slice(0, 4)
+              .map(
+                (p) =>
+                  `- [${p.ccfTier} · ${p.isClosedAccess ? "闭源期刊" : "开源"}] **${p.title}** (${p.venue}, 评分 ${p.valueScore})`
+              )
+              .join("\n")
+          });
+        }
+        summary.push({ id: sub.id, name: sub.name, fetched: res.papers.length, newCount });
+      }
+      console.log(JSON.stringify({ syncedAt: new Date().toISOString(), summary }, null, 2));
+      return;
+    }
+
     if (cmd === "wecom-status") {
       const wecom = new WeComAdapter(store);
       console.log(JSON.stringify(await wecom.getStatus(), null, 2));
@@ -125,6 +169,7 @@ async function main() {
         "  npm run cli -- search <query>                Live search OpenAlex (closed+open) & arXiv",
         "  npm run cli -- parse-pdf <file.pdf> [id]     Parse closed-access PDF & extract quantitative metrics",
         "  npm run cli -- import-zotero <export.bib>    Import Zotero BibTeX & auto-parse attached PDFs",
+        "  npm run cli -- sync-subscriptions            Run all lab subscriptions & push WeCom digests (CI/Cron)",
         "  npm run cli -- synthesize                    Run deep literature matrix synthesis on lab papers",
         "  npm run cli -- wecom-status                  Inspect Enterprise WeChat CLI & Webhook status"
       ].join("\n")

@@ -12,6 +12,13 @@ import type {
 } from "./kb-interface.ts";
 import type { ExtractedMetricRow, PaperRecord } from "./lit-provider.ts";
 import type { ValueBreakdown, VenueTier } from "./venue-ranking.ts";
+import {
+  DEFAULT_LAB_PASSCODE,
+  generateSessionToken,
+  hashPassword,
+  hashSessionToken,
+  verifyPassword
+} from "./auth.ts";
 
 export interface LabMember {
   id: string;
@@ -20,6 +27,19 @@ export interface LabMember {
   avatar: string;
   researchFocus: string;
   skills: string[];
+  roleLevel?: "admin" | "member";
+  wecomUserId?: string | null;
+}
+
+export interface WeComInboundRecord {
+  id: string;
+  senderId: string;
+  senderName: string;
+  command: string;
+  rawText: string;
+  replyMarkdown: string;
+  source: "callback" | "webhook_bridge" | "simulator";
+  createdAt: string;
 }
 
 export interface SubscriptionRecord {
@@ -242,20 +262,54 @@ export class SciLabStore implements IKnowledgeBaseProvider {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS auth_sessions (
+        token_hash TEXT PRIMARY KEY,
+        member_id TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        user_agent TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS wecom_inbound_log (
+        id TEXT PRIMARY KEY,
+        sender_id TEXT NOT NULL,
+        sender_name TEXT NOT NULL,
+        command TEXT NOT NULL,
+        raw_text TEXT NOT NULL,
+        reply_markdown TEXT NOT NULL,
+        source TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
     `);
 
     // Idempotent schema migrations for Milestone 1 (PDF full-text & quantitative metrics)
     const paperCols = (
       this.db.prepare("PRAGMA table_info(papers)").all() as Array<{ name: string }>
     ).map((c) => c.name);
-    const migrations: Array<[string, string]> = [
+    const paperMigrations: Array<[string, string]> = [
       ["fulltext_kb_id", "ALTER TABLE papers ADD COLUMN fulltext_kb_id TEXT"],
       ["pdf_local_path", "ALTER TABLE papers ADD COLUMN pdf_local_path TEXT"],
       ["pdf_parse_engine", "ALTER TABLE papers ADD COLUMN pdf_parse_engine TEXT"],
       ["extracted_results_json", "ALTER TABLE papers ADD COLUMN extracted_results_json TEXT DEFAULT '[]'"]
     ];
-    for (const [col, sql] of migrations) {
+    for (const [col, sql] of paperMigrations) {
       if (!paperCols.includes(col)) {
+        this.db.exec(sql);
+      }
+    }
+
+    // Idempotent schema migrations for Milestone 2 (Member Authentication & WeCom User Mapping)
+    const memberCols = (
+      this.db.prepare("PRAGMA table_info(members)").all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    const memberMigrations: Array<[string, string]> = [
+      ["password_hash", "ALTER TABLE members ADD COLUMN password_hash TEXT"],
+      ["role_level", "ALTER TABLE members ADD COLUMN role_level TEXT NOT NULL DEFAULT 'member'"],
+      ["wecom_user_id", "ALTER TABLE members ADD COLUMN wecom_user_id TEXT"]
+    ];
+    for (const [col, sql] of memberMigrations) {
+      if (!memberCols.includes(col)) {
         this.db.exec(sql);
       }
     }
@@ -279,18 +333,29 @@ export class SciLabStore implements IKnowledgeBaseProvider {
       .run(key, value);
   }
 
-  // ---------- Members ----------
-  public upsertMember(member: LabMember): void {
+  // ---------- Members & Authentication (Milestone 2) ----------
+  public upsertMember(member: LabMember, initialPassword?: string): void {
+    const existing = this.db
+      .prepare("SELECT password_hash FROM members WHERE id = ?")
+      .get(member.id) as { password_hash?: string | null } | undefined;
+    const pwdHash =
+      existing?.password_hash ||
+      hashPassword(initialPassword || DEFAULT_LAB_PASSCODE);
+    const roleLevel = member.roleLevel || (member.id === "chen" ? "admin" : "member");
+
     this.db
       .prepare(
-        `INSERT INTO members (id, name, role, avatar, research_focus, skills_json)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO members (id, name, role, avatar, research_focus, skills_json, password_hash, role_level, wecom_user_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            role = excluded.role,
            avatar = excluded.avatar,
            research_focus = excluded.research_focus,
-           skills_json = excluded.skills_json`
+           skills_json = excluded.skills_json,
+           password_hash = COALESCE(members.password_hash, excluded.password_hash),
+           role_level = COALESCE(members.role_level, excluded.role_level),
+           wecom_user_id = COALESCE(excluded.wecom_user_id, members.wecom_user_id)`
       )
       .run(
         member.id,
@@ -298,37 +363,183 @@ export class SciLabStore implements IKnowledgeBaseProvider {
         member.role,
         member.avatar,
         member.researchFocus,
-        JSON.stringify(member.skills)
+        JSON.stringify(member.skills),
+        pwdHash,
+        roleLevel,
+        member.wecomUserId || null
       );
+  }
+
+  public ensureAllMembersHavePasswords(): void {
+    const rows = this.db
+      .prepare("SELECT id FROM members WHERE password_hash IS NULL OR password_hash = ''")
+      .all() as Array<{ id: string }>;
+    for (const r of rows) {
+      this.db
+        .prepare("UPDATE members SET password_hash = ? WHERE id = ?")
+        .run(hashPassword(DEFAULT_LAB_PASSCODE), r.id);
+    }
+  }
+
+  private mapMemberRow(r: Record<string, unknown>): LabMember {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      role: String(r.role),
+      avatar: String(r.avatar),
+      researchFocus: String(r.research_focus),
+      skills: JSON.parse(String(r.skills_json)) as string[],
+      roleLevel: (r.role_level === "admin" ? "admin" : "member") as "admin" | "member",
+      wecomUserId: r.wecom_user_id ? String(r.wecom_user_id) : null
+    };
   }
 
   public listMembers(): LabMember[] {
     const rows = this.db.prepare("SELECT * FROM members ORDER BY rowid ASC").all() as Array<
       Record<string, unknown>
     >;
-    return rows.map((r) => ({
-      id: String(r.id),
-      name: String(r.name),
-      role: String(r.role),
-      avatar: String(r.avatar),
-      researchFocus: String(r.research_focus),
-      skills: JSON.parse(String(r.skills_json)) as string[]
-    }));
+    return rows.map((r) => this.mapMemberRow(r));
   }
 
   public getMember(id: string): LabMember | null {
     const row = this.db.prepare("SELECT * FROM members WHERE id = ?").get(id) as
       | Record<string, unknown>
       | undefined;
+    return row ? this.mapMemberRow(row) : null;
+  }
+
+  public getMemberByWeComUserId(wecomUserId: string): LabMember | null {
+    const row = this.db
+      .prepare("SELECT * FROM members WHERE wecom_user_id = ? OR id = ?")
+      .get(wecomUserId, wecomUserId) as Record<string, unknown> | undefined;
+    return row ? this.mapMemberRow(row) : null;
+  }
+
+  public authenticateMember(memberId: string, password: string): LabMember | null {
+    this.ensureAllMembersHavePasswords();
+    const row = this.db.prepare("SELECT * FROM members WHERE id = ?").get(memberId) as
+      | Record<string, unknown>
+      | undefined;
     if (!row) return null;
-    return {
-      id: String(row.id),
-      name: String(row.name),
-      role: String(row.role),
-      avatar: String(row.avatar),
-      researchFocus: String(row.research_focus),
-      skills: JSON.parse(String(row.skills_json)) as string[]
-    };
+    if (!verifyPassword(password, row.password_hash ? String(row.password_hash) : null)) {
+      return null;
+    }
+    return this.mapMemberRow(row);
+  }
+
+  public registerMember(input: {
+    id: string;
+    name: string;
+    role: string;
+    researchFocus: string;
+    skills: string[];
+    password: string;
+    wecomUserId?: string;
+  }): LabMember {
+    const cleanId = input.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+    if (!cleanId || cleanId.length < 2) {
+      throw new Error("成员账号 ID 需至少 2 位字母或数字（如 wang）");
+    }
+    if (this.getMember(cleanId)) {
+      throw new Error(`账号 ID "${cleanId}" 已存在`);
+    }
+    if (!input.password || input.password.length < 4) {
+      throw new Error("登录密码至少需要 4 位字符");
+    }
+    const avatar = input.name.trim().slice(0, 1) || cleanId.slice(0, 1).toUpperCase();
+    this.upsertMember(
+      {
+        id: cleanId,
+        name: input.name.trim(),
+        role: input.role.trim() || "研究生 · 课题组成员",
+        avatar,
+        researchFocus: input.researchFocus.trim() || "AI / Software Engineering",
+        skills: input.skills.length > 0 ? input.skills : ["文献调研"],
+        roleLevel: "member",
+        wecomUserId: input.wecomUserId?.trim() || null
+      },
+      input.password
+    );
+    return this.getMember(cleanId)!;
+  }
+
+  public changeMemberPassword(memberId: string, oldPassword: string, newPassword: string): boolean {
+    if (!newPassword || newPassword.length < 4) {
+      throw new Error("新密码至少需要 4 位字符");
+    }
+    const verified = this.authenticateMember(memberId, oldPassword);
+    if (!verified) return false;
+    this.db
+      .prepare("UPDATE members SET password_hash = ? WHERE id = ?")
+      .run(hashPassword(newPassword), memberId);
+    return true;
+  }
+
+  public createSession(memberId: string, userAgent?: string): { rawToken: string; expiresAt: string; member: LabMember } {
+    const member = this.getMember(memberId);
+    if (!member) throw new Error(`Member not found: ${memberId}`);
+    const { rawToken, tokenHash, expiresAt } = generateSessionToken();
+    this.db
+      .prepare(
+        `INSERT INTO auth_sessions (token_hash, member_id, expires_at, created_at, user_agent)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(tokenHash, memberId, expiresAt, new Date().toISOString(), (userAgent || "").slice(0, 160));
+    return { rawToken, expiresAt, member };
+  }
+
+  public resolveSession(rawToken: string | null | undefined): LabMember | null {
+    if (!rawToken) return null;
+    const tokenHash = hashSessionToken(rawToken);
+    const row = this.db
+      .prepare("SELECT member_id, expires_at FROM auth_sessions WHERE token_hash = ?")
+      .get(tokenHash) as { member_id: string; expires_at: string } | undefined;
+    if (!row) return null;
+    if (Date.parse(row.expires_at) <= Date.now()) {
+      this.db.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").run(tokenHash);
+      return null;
+    }
+    return this.getMember(row.member_id);
+  }
+
+  public revokeSession(rawToken: string | null | undefined): void {
+    if (!rawToken) return;
+    const tokenHash = hashSessionToken(rawToken);
+    this.db.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").run(tokenHash);
+  }
+
+  public logWeComInbound(rec: WeComInboundRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO wecom_inbound_log (id, sender_id, sender_name, command, raw_text, reply_markdown, source, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        rec.id,
+        rec.senderId,
+        rec.senderName,
+        rec.command,
+        rec.rawText,
+        rec.replyMarkdown,
+        rec.source,
+        rec.createdAt
+      );
+  }
+
+  public listWeComInbound(limit = 15): WeComInboundRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM wecom_inbound_log ORDER BY created_at DESC LIMIT ?")
+      .all(limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      senderId: String(r.sender_id),
+      senderName: String(r.sender_name),
+      command: String(r.command),
+      rawText: String(r.raw_text),
+      replyMarkdown: String(r.reply_markdown),
+      source: String(r.source) as WeComInboundRecord["source"],
+      createdAt: String(r.created_at)
+    }));
   }
 
   // ---------- Papers ----------

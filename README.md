@@ -44,9 +44,15 @@ npm run test:e2e
 - 在 Pi 对话中输入 `/mode lit`、`/mode idea`、`/mode exp`、`/mode paper` 可按研究阶段动态切换工具集；
 - 输入 `/skill:lit-deep-survey` 或 `/wecom-push` 可直接调用组内共享的科研 SOP 与企业微信推送。
 
-## 企业微信配置（可选）
+## 账号鉴权与个人私密空间隔离（Milestone 2）
 
-支持两种接入方式（在 Web 端「企业微信 CLI 与同门协同」页或通过环境变量配置）：
+- 内置 `scrypt` 密码哈希 + SQLite 持久化 `HttpOnly Cookie / Bearer Token` 会话鉴权（`/api/auth/login`、`/api/auth/register`、`/api/auth/change-password`）。
+- 初始种子成员（`chen` / `lin` / `zhou`）默认口令为 `scilab2025`（可通过环境变量 `SCILAB_DEFAULT_PASSCODE` 自定义，建议首次登录后立即修改）；新同学可在登录弹窗直接注册账号并填写个人技能标签。
+- 课题组公共空间（`lab`）支持直接只读浏览；进入个人私密空间（`personal`）或修改/公开私密笔记与卡片强制校验登录会话与归属权（未登录返回 `401`，跨成员越权返回 `403`）。
+
+## 企业微信配置与双向回调（Milestone 2）
+
+支持三种接入方式（在 Web 端「企业微信 CLI 与同门协同」页或通过环境变量配置）：
 1. **官方 `@wecom/cli`**：`npm install -g @wecom/cli && wecom-cli auth init`，并在页面勾选优先调用 `@wecom/cli`（或设置 `WECOM_CLI_ENABLED=true`）。
-2. **群机器人 Webhook**：设置 `WECOM_WEBHOOK_URL="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."`。
-3. 未配置真实凭证时，系统自动写入 `wecom_outbox` 并渲染标准企业微信 Markdown 预览流，便于组会演示与联调。
+2. **群机器人 Webhook + GitHub Actions 定期巡检**：设置 `WECOM_WEBHOOK_URL`（或在 GitHub 仓库 Secrets 中配置 `WECOM_WEBHOOK_URL` / `OPENALEX_API_KEY`，启用 `.github/workflows/lit-radar-cron.yml` 每周一/四 09:00 自动巡检推送）。
+3. **双向回调（群内 `@机器人` 触发 `/mode lit`）**：在企业微信管理后台将接收消息 URL 指向 `http://<实验室服务器>:3456/api/wecom/callback`，并在看板中填入 `Callback Token` 与 `EncodingAESKey`；支持 `/mode lit <关键词>`、`/kb <关键词>`、`/help <卡点>`、`/sub`、`/status` 指令。未配置真实凭证时可在看板内置「模拟群内 `@Pi-SciLab`」直接联调。

@@ -40,10 +40,9 @@
       </div>
 
       <div class="topbar-right">
-        <label class="member-select-wrap" for="memberSelect">
-          <span class="member-select-label">当前研究者</span>
-          <select id="memberSelect" class="member-select"></select>
-        </label>
+        <button id="authAccountBtn" class="btn btn-secondary btn-sm" type="button" title="登录课题组成员账号以访问个人私密空间">
+          🔐 登录成员账号
+        </button>
         <button id="llmSettingsBtn" class="btn btn-secondary btn-sm" type="button" title="配置 DeepSeek / OpenAI / Anthropic / 本地 Ollama、OpenAlex Key 与 PDF 解析引擎">
           ⚙️ 模型与PDF设置
         </button>
@@ -307,7 +306,7 @@
           <div class="collab-right">
             <div class="side-card">
               <div class="side-card-head">
-                <h2>💬 企业微信 (@wecom/cli + Webhook) 集成中心</h2>
+                <h2>💬 企业微信 (@wecom/cli + Webhook + 双向回调)</h2>
                 <span id="wecomModeBadge" class="badge badge-info">检测中</span>
               </div>
               <form id="wecomConfigForm" class="stacked-form">
@@ -320,11 +319,42 @@
                     <span>优先调用 @wecom/cli</span>
                   </label>
                 </div>
+                <details style="margin-top:4px;">
+                  <summary class="muted-small" style="cursor:pointer;">🔐 展开双向回调配置（支持群内 @机器人 触发 /mode lit）</summary>
+                  <div class="stacked-form" style="margin-top:8px;">
+                    <div class="muted-small">回调 URL：<code>http://&lt;实验室服务器&gt;:3456/api/wecom/callback</code></div>
+                    <div class="form-row-2">
+                      <input id="wecomCallbackTokenInput" class="input-text" type="password" placeholder="Callback Token（留空保持不变）" />
+                      <input id="wecomAesKeyInput" class="input-text" type="password" placeholder="EncodingAESKey（43位Base64）" />
+                    </div>
+                    <input id="wecomBotSecretInput" class="input-text" type="password" placeholder="Webhook Bridge Secret（可选，用于 X-SciLab-Bot-Secret）" />
+                  </div>
+                </details>
                 <div class="btn-row">
                   <button class="btn btn-secondary" type="submit">保存企业微信配置</button>
                   <button id="wecomTestPushBtn" class="btn btn-primary" type="button">📬 立即发送文献简报测试</button>
                 </div>
               </form>
+            </div>
+
+            <div class="side-card">
+              <div class="side-card-head">
+                <h3>🤖 双向指令联调：模拟群内 @Pi-SciLab</h3>
+                <span id="wecomCallbackBadge" class="badge badge-info">支持 /mode lit</span>
+              </div>
+              <p class="muted-small">联调真实企微回调前，可在此直接发送群聊指令测试完整闭环（自动写入 Outbox 与入站日志）。</p>
+              <div class="engine-chip-row" style="margin-bottom:8px;">
+                <button class="btn btn-secondary btn-sm" type="button" data-sim-cmd="@Pi-SciLab /mode lit sparse attention">/mode lit</button>
+                <button class="btn btn-secondary btn-sm" type="button" data-sim-cmd="@Pi-SciLab /kb FlashAttention">/kb 查踩坑</button>
+                <button class="btn btn-secondary btn-sm" type="button" data-sim-cmd="@Pi-SciLab /help GRPO 奖励坍塌">/help 求助</button>
+                <button class="btn btn-secondary btn-sm" type="button" data-sim-cmd="@Pi-SciLab /sub">/sub 订阅</button>
+                <button class="btn btn-secondary btn-sm" type="button" data-sim-cmd="@Pi-SciLab /status">/status</button>
+              </div>
+              <form id="wecomInboundSimForm" class="live-search-form" style="margin-top:4px;">
+                <input id="wecomSimInput" class="input-text" type="text" placeholder="@Pi-SciLab /mode lit repository-level code agent" value="@Pi-SciLab /mode lit repository-level code agent" required />
+                <button id="wecomSimBtn" class="btn btn-primary btn-sm" type="submit">⚡ 发送指令</button>
+              </form>
+              <pre id="wecomSimOutput" class="subagent-output hidden" style="margin-top:8px;"></pre>
             </div>
 
             <div class="side-card">
