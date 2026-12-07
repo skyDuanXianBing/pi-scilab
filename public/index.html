@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pi-SciLab · 全自动科研智能体与课题组协同看板</title>
+  <meta name="description" content="基于 Pi 1.8 智能体内核的课题组文献订阅、闭源期刊追踪、深度矩阵整理、自建知识库与企业微信协同看板。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">π</span>
+          <div>
+            <h1 class="brand-title">Pi-SciLab</h1>
+            <p class="brand-subtitle">AI / SE 实验室全流程科研智能体工作台</p>
+          </div>
+        </div>
+        <button id="piStatusBtn" class="pi-status-btn" type="button" title="查看 Pi 1.8 内核已挂载的 Extensions / Tools / Skills">
+          <span class="status-dot"></span>
+          <span id="piStatusLabel">Pi 1.8 内核检测中...</span>
+        </button>
+      </div>
+
+      <div class="topbar-center">
+        <div class="space-switcher" role="group" aria-label="工作空间切换">
+          <button id="spacePersonalBtn" class="space-btn" data-space="personal" type="button">
+            🔒 我的个人空间
+          </button>
+          <button id="spaceLabBtn" class="space-btn active" data-space="lab" type="button">
+            🌐 课题组公共空间
+          </button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <label class="member-select-wrap" for="memberSelect">
+          <span class="member-select-label">当前研究者</span>
+          <select id="memberSelect" class="member-select"></select>
+        </label>
+        <button id="synthesisTrayBtn" class="tray-pill-btn" type="button">
+          🧬 整理篮 (<span id="trayCount">0</span>)
+        </button>
+      </div>
+    </header>
+
+    <!-- Primary Tab Navigation -->
+    <nav class="nav-tabs" aria-label="功能模块">
+      <button class="nav-tab active" data-tab="kanban" type="button">
+        📊 科研全流程看板 <span class="tab-badge" id="badgeKanban">0</span>
+      </button>
+      <button class="nav-tab" data-tab="literature" type="button">
+        📡 文献雷达与闭源订阅 <span class="tab-badge" id="badgePapers">0</span>
+      </button>
+      <button class="nav-tab" data-tab="synthesis" type="button">
+        🧬 深度整理与 Baseline 矩阵
+      </button>
+      <button class="nav-tab" data-tab="kb" type="button">
+        📚 自建知识库与 Pi 技能 <span class="tab-badge" id="badgeKb">0</span>
+      </button>
+      <button class="nav-tab" data-tab="wecom" type="button">
+        💬 企业微信 CLI 与同门协同 <span class="tab-badge" id="badgeHelp">0</span>
+      </button>
+    </nav>
+
+    <!-- Context Banner -->
+    <div id="spaceBanner" class="space-banner">
+      <div id="spaceBannerText" class="space-banner-text"></div>
+      <div id="spaceMetricsSummary" class="space-metrics-summary"></div>
+    </div>
+
+    <!-- Main Workspace Views -->
+    <main class="workspace">
+      <!-- TAB 1: KANBAN -->
+      <section id="tab-kanban" class="tab-panel active">
+        <div class="panel-toolbar">
+          <div>
+            <h2>课题全生命周期敏捷看板</h2>
+            <p class="panel-desc">覆盖文献调研 → 创新点脑暴 → 单卡 3090 轻量验证 → 故事写作 → 审稿投稿，支持私密卡片一键公开到组会。</p>
+          </div>
+          <div class="toolbar-actions">
+            <button id="openNewTaskBtn" class="btn btn-primary" type="button">+ 新建科研卡片</button>
+          </div>
+        </div>
+        <div id="kanbanBoard" class="kanban-board"></div>
+      </section>
+
+      <!-- TAB 2: LITERATURE RADAR & SUBSCRIPTIONS -->
+      <section id="tab-literature" class="tab-panel">
+        <div class="lit-layout">
+          <div class="lit-main">
+            <div class="search-card">
+              <div class="search-card-header">
+                <h2>跨库实时文献检索（含闭源期刊元数据与摘要还原）</h2>
+                <span class="source-note">实时接入 OpenAlex + Crossref + arXiv · 自动执行 CCF-A/B/C 分级与 5 维价值打分</span>
+              </div>
+              <form id="liveSearchForm" class="live-search-form">
+                <input
+                  id="liveSearchInput"
+                  class="input-text"
+                  type="text"
+                  placeholder="输入英文检索词，例如：autonomous software engineering agent 或 sparse attention"
+                  value="autonomous software engineering agent"
+                />
+                <label class="checkbox-inline">
+                  <input id="includeClosedChk" type="checkbox" checked />
+                  <span>偏重闭源期刊 (IEEE/ACM/Elsevier)</span>
+                </label>
+                <button id="liveSearchBtn" class="btn btn-primary" type="submit">🔍 实时检索</button>
+              </form>
+              <div id="liveSearchStatus" class="live-search-status"></div>
+              <div id="liveResultsContainer" class="live-results-grid hidden"></div>
+            </div>
+
+            <div class="saved-papers-section">
+              <div class="panel-toolbar compact">
+                <h3 id="savedPapersHeading">已收录文献库</h3>
+                <div class="filter-pills">
+                  <button class="filter-pill active" data-filter="all" type="button">全部</button>
+                  <button class="filter-pill" data-filter="closed" type="button">仅看闭源期刊</button>
+                  <button class="filter-pill" data-filter="CCF-A" type="button">CCF-A</button>
+                  <button class="filter-pill" data-filter="code" type="button">含开源代码</button>
+                </div>
+              </div>
+              <div id="savedPapersList" class="papers-grid"></div>
+            </div>
+          </div>
+
+          <aside class="lit-sidebar">
+            <div class="side-card">
+              <div class="side-card-head">
+                <h3>🔔 小方向定时订阅 (#6, #11)</h3>
+                <span class="muted-small">周期巡检 → 自动推送企微</span>
+              </div>
+              <div id="subscriptionsList" class="subscriptions-list"></div>
+              <form id="newSubForm" class="stacked-form">
+                <h4>+ 新增小方向订阅</h4>
+                <input id="subNameInput" class="input-text" type="text" placeholder="订阅名称（如：VLM 长文本推理）" required />
+                <input id="subQueryInput" class="input-text" type="text" placeholder="检索关键词（英文）" required />
+                <div class="form-row-2">
+                  <select id="subTierSelect" class="input-select">
+                    <option value="Any">不限 CCF 级别</option>
+                    <option value="CCF-B">至少 CCF-B</option>
+                    <option value="CCF-A">仅看 CCF-A</option>
+                  </select>
+                  <select id="subCronSelect" class="input-select">
+                    <option value="0 9 * * *">每天 09:00</option>
+                    <option value="0 9 * * 1,4">每周一/四 09:00</option>
+                    <option value="0 8 * * 1">每周一组会前</option>
+                  </select>
+                </div>
+                <label class="checkbox-inline">
+                  <input id="subClosedChk" type="checkbox" checked />
+                  <span>覆盖闭源期刊</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input id="subWecomChk" type="checkbox" checked />
+                  <span>发现新论文自动推送企业微信</span>
+                </label>
+                <button class="btn btn-secondary btn-block" type="submit">保存订阅任务</button>
+              </form>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- TAB 3: DEEP SYNTHESIS & MATRIX -->
+      <section id="tab-synthesis" class="tab-panel">
+        <div class="synthesis-config-card">
+          <div class="panel-toolbar compact">
+            <div>
+              <h2>文献深度整理工坊 (#7 方法分类 · #8 Survey · #9 演进线 · #10 Baseline 对比矩阵)</h2>
+              <p class="panel-desc">自动梳理选中文献的方法流派、时间演进、数据集与评测指标关系，并持久化归档到自建 Markdown 知识库。</p>
+            </div>
+          </div>
+          <div id="selectedTrayChips" class="selected-tray-chips"></div>
+          <form id="synthesisForm" class="synthesis-form">
+            <input id="synthTitleInput" class="input-text" type="text" placeholder="整理报告标题" value="AI4SE 与长上下文高效智能体综述对比矩阵" />
+            <input id="synthTopicInput" class="input-text" type="text" placeholder="研究子方向" value="Code Agent & Efficient Attention" />
+            <label class="checkbox-inline">
+              <input id="synthPublishChk" type="checkbox" checked />
+              <span>公开到课题组公共库</span>
+            </label>
+            <label class="checkbox-inline">
+              <input id="synthWecomChk" type="checkbox" />
+              <span>生成后推送企微</span>
+            </label>
+            <button id="runSynthesisBtn" class="btn btn-primary" type="submit">🧬 一键生成深度整理报告</button>
+          </form>
+        </div>
+
+        <div id="synthesisResultArea" class="synthesis-result-area"></div>
+      </section>
+
+      <!-- TAB 4: SELF-HOSTED KB & PI SKILLS -->
+      <section id="tab-kb" class="tab-panel">
+        <div class="kb-layout">
+          <div class="kb-main">
+            <div class="panel-toolbar compact">
+              <div>
+                <h2>自建知识库（SQLite FTS5 + 本地 Markdown 镜像）</h2>
+                <p id="kbProviderInfo" class="panel-desc">通过 IKnowledgeBaseProvider 接口解耦，未来可无缝替换为实验室自研知识库软件。</p>
+              </div>
+              <button id="openNewKbBtn" class="btn btn-primary" type="button">+ 记一条科研笔记</button>
+            </div>
+
+            <div class="kb-search-bar">
+              <input id="kbSearchInput" class="input-text" type="search" placeholder="全文检索笔记标题、标签或 Markdown 正文..." />
+              <select id="kbCategoryFilter" class="input-select">
+                <option value="all">全部分类</option>
+                <option value="synthesis_survey">深度综述 (#8)</option>
+                <option value="lit_card">文献精读卡 (#12)</option>
+                <option value="idea_note">创新点草稿 (#15)</option>
+                <option value="exp_log">3090 实验踩坑 (#26)</option>
+                <option value="paper_draft">论文故事骨架 (#32)</option>
+              </select>
+              <button id="kbSearchBtn" class="btn btn-secondary" type="button">检索</button>
+            </div>
+
+            <div id="kbEntriesList" class="kb-entries-list"></div>
+          </div>
+
+          <aside class="kb-sidebar">
+            <div class="side-card">
+              <h3>🧩 课题组共享 Pi Skills (`.pi/skills/`)</h3>
+              <p class="muted-small">纯 Markdown 方法论沉淀，所有成员按需加载，不浪费上下文。</p>
+              <div id="skillsList" class="skills-list"></div>
+            </div>
+
+            <div class="side-card">
+              <h3>🛡️ 独立 Subagent 查重 / 审稿测试台</h3>
+              <p class="muted-small">隔离主会话上下文，避免 AI 自己夸自己 (#14, #35)。</p>
+              <form id="subagentForm" class="stacked-form">
+                <select id="subagentRoleSelect" class="input-select">
+                  <option value="novelty-critic">毒舌创新性查重官 (novelty-critic)</option>
+                  <option value="peer-reviewer">顶会资深审稿人 (peer-reviewer)</option>
+                  <option value="paper-extractor">结构化文献抽取员 (paper-extractor)</option>
+                </select>
+                <textarea id="subagentTaskInput" class="input-textarea" rows="3" placeholder="输入你的 Idea 构想或论文摘要片段...">基于调用图与单测覆盖率增量的代码修复 GRPO 奖励机制</textarea>
+                <button id="runSubagentBtn" class="btn btn-secondary btn-block" type="submit">启动独立 Subagent 评审</button>
+              </form>
+              <pre id="subagentOutputBox" class="subagent-output hidden"></pre>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- TAB 5: WECOM CLI & TEAM COLLABORATION -->
+      <section id="tab-wecom" class="tab-panel">
+        <div class="collab-layout">
+          <div class="collab-left">
+            <div class="side-card">
+              <h2>🤝 找同门帮忙 · 技能图谱与智能体路由 (#41)</h2>
+              <p class="panel-desc">先自动检索引擎公共踩坑库，再根据同门沉淀的技能标签匹配最合适的师兄/师姐，并推送企业微信协助卡片。</p>
+              <form id="askHelpForm" class="stacked-form">
+                <input id="helpTopicInput" class="input-text" type="text" placeholder="遇到什么技术/科研卡点？例如：vLLM 推理显存泄漏或 GRPO 奖励坍塌" required />
+                <textarea id="helpContextInput" class="input-textarea" rows="3" placeholder="简述报错现象和已经尝试过的方法..." required></textarea>
+                <button class="btn btn-primary" type="submit">🚀 检索知识库并匹配同门</button>
+              </form>
+            </div>
+
+            <div class="side-card">
+              <h3>👥 课题组成员专长画像</h3>
+              <div id="teamMembersGrid" class="members-grid"></div>
+            </div>
+
+            <div class="side-card">
+              <h3>📨 协同求助记录</h3>
+              <div id="helpRequestsList" class="help-requests-list"></div>
+            </div>
+          </div>
+
+          <div class="collab-right">
+            <div class="side-card">
+              <div class="side-card-head">
+                <h2>💬 企业微信 (@wecom/cli + Webhook) 集成中心</h2>
+                <span id="wecomModeBadge" class="badge badge-info">检测中</span>
+              </div>
+              <form id="wecomConfigForm" class="stacked-form">
+                <label class="field-label">群机器人 Webhook URL（可选，不填则使用本地预览总线）</label>
+                <input id="wecomWebhookInput" class="input-text" type="url" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." />
+                <div class="form-row-2">
+                  <input id="wecomGroupInput" class="input-text" type="text" placeholder="目标群组名称" value="AI算法实验室组会群" />
+                  <label class="checkbox-inline">
+                    <input id="wecomCliChk" type="checkbox" />
+                    <span>优先调用 @wecom/cli</span>
+                  </label>
+                </div>
+                <div class="btn-row">
+                  <button class="btn btn-secondary" type="submit">保存企业微信配置</button>
+                  <button id="wecomTestPushBtn" class="btn btn-primary" type="button">📬 立即发送文献简报测试</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="side-card">
+              <h3>📋 企业微信消息推送预览流 (Outbox)</h3>
+              <div id="wecomOutboxList" class="wecom-outbox-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal Container -->
+  <div id="modalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="modalTitle">详情</h3>
+        <button id="modalCloseBtn" class="modal-close" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

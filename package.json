@@ -1,0 +1,22 @@
+{
+  "name": "pi-scilab",
+  "version": "0.1.0",
+  "description": "Pi-based autonomous research agent, literature intelligence, self-hosted knowledge base, and lab Kanban workspace",
+  "type": "module",
+  "scripts": {
+    "start": "node --no-warnings --import tsx src/server/daemon.ts",
+    "dev": "node --no-warnings --import tsx src/server/daemon.ts",
+    "cli": "node --no-warnings --import tsx src/cli/scilab-cli.ts",
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "node --no-warnings --import tsx tests/verify-e2e.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "typebox": "^1.3.27"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
