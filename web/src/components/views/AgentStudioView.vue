@@ -47,9 +47,6 @@ async function runSubagent() {
     <div class="page-header">
       <div>
         <h1 class="page-title">Pi 技能与隔离审查台</h1>
-        <p class="page-subtitle">
-          独立内存会话执行红蓝对抗查重与顶会审稿，浏览课题组 Git 共享 `.pi/skills/` 方法论
-        </p>
       </div>
       <div class="segmented">
         <button class="segmented-item" :class="{ active: subTab === 'subagent' }" type="button" @click="subTab = 'subagent'">

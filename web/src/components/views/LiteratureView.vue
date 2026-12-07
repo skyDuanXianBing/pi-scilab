@@ -281,9 +281,6 @@ async function runSub(id: string) {
     <div class="page-header">
       <div>
         <h1 class="page-title">文献雷达与闭源精读</h1>
-        <p class="page-subtitle">
-          聚合 OpenAlex + Crossref + arXiv，自动 CCF 分级、PDF 表格数值抽取与 Zotero 同步
-        </p>
       </div>
       <div class="header-actions">
         <button class="btn btn-secondary" type="button" @click="subDrawerOpen = true">
@@ -590,7 +587,6 @@ async function runSub(id: string) {
     <SlideDrawer
       :open="pdfDrawerOpen"
       title="上传闭源 PDF 全文解析"
-      subtitle="调用 MinerU / PyMuPDF 还原实验表格，由 paper-extractor 抽取精确数值汇入对比矩阵"
       @close="pdfDrawerOpen = false"
     >
       <form class="form-stack" @submit.prevent="submitPdfUpload">
@@ -633,7 +629,6 @@ async function runSub(id: string) {
     <SlideDrawer
       :open="zoteroDrawerOpen"
       title="导入 Zotero / BetterBibTeX (.bib)"
-      subtitle="批量导入文献并自动执行 CCF 分级，检测到本机 PDF 附件路径时自动解析"
       @close="zoteroDrawerOpen = false"
     >
       <form class="form-stack" @submit.prevent="submitZotero">
@@ -677,7 +672,6 @@ async function runSub(id: string) {
     <SlideDrawer
       :open="subDrawerOpen"
       title="小方向定时文献订阅"
-      subtitle="按 Cron 周期自动巡检新论文并推送企业微信群"
       width="500px"
       @close="subDrawerOpen = false"
     >

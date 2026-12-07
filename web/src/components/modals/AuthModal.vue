@@ -199,11 +199,8 @@ async function handleLogout() {
             </div>
 
             <form v-if="mode === 'login'" class="form-stack" @submit.prevent="handleLogin">
-              <p class="auth-hint">
-                登录后可解锁受 HttpOnly Session 隔离的个人私密空间。
-                <template v-if="workspace.bootstrap?.defaultPasscodeHint">
-                  初始口令：<code>{{ workspace.bootstrap.defaultPasscodeHint }}</code>
-                </template>
+              <p v-if="workspace.bootstrap?.defaultPasscodeHint" class="auth-hint">
+                初始口令 <code>{{ workspace.bootstrap.defaultPasscodeHint }}</code>
               </p>
               <label class="field">
                 <span class="field-label">课题组成员</span>

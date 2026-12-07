@@ -1,42 +1,42 @@
 /* ==========================================================================
-   Pi-SciLab Design System — Daylight Editorial Research Workspace
-   Inspired by Linear, Notion & Feishu: High Legibility, Calm Whitespace,
-   Precise Hairlines, Zero Clutter.
+   Pi-SciLab Design System — Quiet Workspace
+   Calm warm neutrals, one restrained accent, hairline structure,
+   generous whitespace. Details live behind a click, not on the surface.
    ========================================================================== */
 
 :root {
-  --bg-app: #ffffff;
-  --bg-sidebar: #f7f8fa;
-  --bg-subtle: #f3f5f8;
-  --bg-hover: rgba(15, 23, 42, 0.045);
-  --bg-active: #eef2ff;
+  --bg-app: #fbfbfa;
+  --bg-sidebar: #f6f6f4;
+  --bg-subtle: #f1f1ef;
+  --bg-hover: rgba(24, 24, 27, 0.04);
+  --bg-active: rgba(24, 24, 27, 0.06);
   --bg-surface: #ffffff;
   --bg-elevated: #ffffff;
 
-  --ink-primary: #0f172a;
-  --ink-secondary: #475569;
-  --ink-tertiary: #64748b;
-  --ink-muted: #94a3b8;
+  --ink-primary: #1c1c1e;
+  --ink-secondary: #4a4a50;
+  --ink-tertiary: #7a7a80;
+  --ink-muted: #a8a8ad;
 
-  --border-subtle: rgba(15, 23, 42, 0.07);
-  --border-default: rgba(15, 23, 42, 0.11);
-  --border-strong: rgba(15, 23, 42, 0.18);
+  --border-subtle: rgba(24, 24, 27, 0.06);
+  --border-default: rgba(24, 24, 27, 0.1);
+  --border-strong: rgba(24, 24, 27, 0.16);
 
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --accent-soft: rgba(37, 99, 235, 0.08);
-  --accent-border: rgba(37, 99, 235, 0.22);
+  --accent: #3b5bdb;
+  --accent-hover: #2f4ac0;
+  --accent-soft: rgba(59, 91, 219, 0.07);
+  --accent-border: rgba(59, 91, 219, 0.2);
 
-  --emerald: #059669;
-  --emerald-soft: rgba(5, 150, 105, 0.09);
-  --amber: #b45309;
-  --amber-soft: rgba(217, 119, 6, 0.1);
-  --rose: #be123c;
-  --rose-soft: rgba(225, 29, 72, 0.09);
+  --emerald: #2f7d5b;
+  --emerald-soft: rgba(47, 125, 91, 0.08);
+  --amber: #a5651c;
+  --amber-soft: rgba(165, 101, 28, 0.08);
+  --rose: #c2410c;
+  --rose-soft: rgba(194, 65, 12, 0.08);
 
-  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
-  --shadow-lg: 0 16px 40px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --shadow-xs: 0 1px 1px rgba(24, 24, 27, 0.03);
+  --shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.04), 0 4px 12px rgba(24, 24, 27, 0.04);
+  --shadow-lg: 0 24px 48px rgba(24, 24, 27, 0.1), 0 2px 6px rgba(24, 24, 27, 0.04);
 
   --radius-xs: 5px;
   --radius-sm: 7px;
@@ -44,11 +44,11 @@
   --radius-lg: 14px;
   --radius-full: 9999px;
 
-  --sidebar-width: 248px;
-  --sidebar-collapsed: 64px;
+  --sidebar-width: 232px;
+  --sidebar-collapsed: 60px;
   --topbar-height: 52px;
 
-  --font-sans: "Inter", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "Inter", "PingFang SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -170,9 +170,9 @@ pre {
 }
 
 .view-container {
-  max-width: 1320px;
+  max-width: 1280px;
   margin: 0 auto;
-  padding: 24px 28px 48px;
+  padding: 44px 48px 72px;
 }
 
 .view-container.full-height {
@@ -184,25 +184,23 @@ pre {
 /* ---------- Page Header ---------- */
 .page-header {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 20px;
+  margin-bottom: 36px;
 }
 
 .page-title {
   margin: 0;
-  font-size: 20px;
-  font-weight: 650;
-  letter-spacing: -0.025em;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.022em;
   color: var(--ink-primary);
-  line-height: 1.3;
+  line-height: 1.25;
 }
 
 .page-subtitle {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--ink-tertiary);
+  display: none;
 }
 
 .header-actions {
@@ -594,7 +592,7 @@ pre {
 
 @media (max-width: 900px) {
   .view-container {
-    padding: 16px 16px 36px;
+    padding: 24px 20px 48px;
   }
   .page-header {
     flex-direction: column;

@@ -5,11 +5,12 @@ import { X } from "lucide-vue-next";
 const props = withDefaults(
   defineProps<{
     open: boolean;
-    title: string;
+    title?: string;
     subtitle?: string;
     width?: string;
   }>(),
   {
+    title: "",
     width: "480px"
   }
 );
@@ -33,16 +34,21 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
         <aside class="drawer-panel" :style="{ width: width }">
           <header class="drawer-header">
             <div class="drawer-title-group">
-              <h3 class="drawer-title">{{ title }}</h3>
-              <p v-if="subtitle" class="drawer-subtitle">{{ subtitle }}</p>
+              <slot name="header">
+                <h3 v-if="title" class="drawer-title">{{ title }}</h3>
+                <p v-if="subtitle" class="drawer-subtitle">{{ subtitle }}</p>
+              </slot>
             </div>
             <button class="icon-btn" type="button" aria-label="关闭" @click="emit('close')">
-              <X :size="16" :stroke-width="1.8" />
+              <X :size="16" :stroke-width="1.6" />
             </button>
           </header>
           <div class="drawer-body">
             <slot />
           </div>
+          <footer v-if="$slots.footer" class="drawer-footer">
+            <slot name="footer" />
+          </footer>
         </aside>
       </div>
     </Transition>
@@ -54,17 +60,16 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   position: fixed;
   inset: 0;
   z-index: 900;
-  background: rgba(15, 23, 42, 0.28);
-  backdrop-filter: blur(2px);
+  background: rgba(24, 24, 27, 0.12);
   display: flex;
   justify-content: flex-end;
 }
 
 .drawer-panel {
-  max-width: 94vw;
+  max-width: 100vw;
   height: 100%;
   background: var(--bg-surface);
-  border-left: 1px solid var(--border-default);
+  border-left: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
@@ -72,27 +77,28 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 
 .drawer-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 18px 22px 16px;
-  border-bottom: 1px solid var(--border-subtle);
+  min-height: 56px;
+  padding: 10px 16px 10px 28px;
 }
 
 .drawer-title-group {
   min-width: 0;
+  flex: 1;
 }
 
 .drawer-title {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.012em;
   color: var(--ink-primary);
 }
 
 .drawer-subtitle {
-  margin: 3px 0 0;
+  margin: 2px 0 0;
   font-size: 12.5px;
   color: var(--ink-tertiary);
 }
@@ -101,16 +107,24 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 22px 32px;
+  padding: 8px 28px 40px;
+}
+
+.drawer-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .drawer-fade-enter-active,
 .drawer-fade-leave-active {
-  transition: opacity 180ms var(--ease-out);
+  transition: opacity 200ms var(--ease-out);
 }
 .drawer-fade-enter-active .drawer-panel,
 .drawer-fade-leave-active .drawer-panel {
-  transition: transform 220ms var(--ease-out);
+  transition: transform 260ms var(--ease-out);
 }
 .drawer-fade-enter-from,
 .drawer-fade-leave-to {
@@ -118,6 +132,6 @@ onUnmounted(() => window.removeEventListener("keydown", onKeydown));
 }
 .drawer-fade-enter-from .drawer-panel,
 .drawer-fade-leave-to .drawer-panel {
-  transform: translateX(32px);
+  transform: translateX(24px);
 }
 </style>

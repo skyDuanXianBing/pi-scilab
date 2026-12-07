@@ -1,79 +1,206 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import {
-  ArrowRight,
-  Globe,
-  KanbanSquare,
-  LayoutList,
-  Lock,
-  Plus,
-  Share2
-} from "lucide-vue-next";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from "vue";
+import { KanbanSquare, LayoutList, Lock, Plus } from "lucide-vue-next";
 import SlideDrawer from "../SlideDrawer.vue";
+import StageGlyph from "../kanban/StageGlyph.vue";
+import PriorityGlyph from "../kanban/PriorityGlyph.vue";
 import { apiFetch } from "../../services/api";
-import { memberNameById, notify, refreshWorkspace, workspace } from "../../stores/workspace";
+import { memberNameById, notify, openAuth, refreshWorkspace, workspace } from "../../stores/workspace";
 import type { KanbanStage, KanbanTask, VisibilityType } from "../../types/scilab";
 
-const STAGES: Array<{ id: KanbanStage; label: string; dotColor: string }> = [
-  { id: "lit_review", label: "文献调研", dotColor: "#3b82f6" },
-  { id: "ideation", label: "创新点脑暴", dotColor: "#8b5cf6" },
-  { id: "experiment", label: "单卡 3090 验证", dotColor: "#f59e0b" },
-  { id: "writing", label: "Story 与写作", dotColor: "#06b6d4" },
-  { id: "review", label: "审稿与投稿", dotColor: "#10b981" }
+type Priority = "P0" | "P1" | "P2";
+
+const STAGES: Array<{ id: KanbanStage; label: string }> = [
+  { id: "lit_review", label: "文献调研" },
+  { id: "ideation", label: "创新构思" },
+  { id: "experiment", label: "实验验证" },
+  { id: "writing", label: "论文写作" },
+  { id: "review", label: "审稿投稿" }
 ];
 
+const PRIORITIES: Array<{ id: Priority; label: string }> = [
+  { id: "P0", label: "紧急" },
+  { id: "P1", label: "常规" },
+  { id: "P2", label: "低" }
+];
+
+const PLACEHOLDER_SUMMARY = "待推进";
+
 const viewMode = ref<"board" | "list">("board");
-const newDrawerOpen = ref(false);
 
-const formTitle = ref("");
-const formStage = ref<KanbanStage>("lit_review");
-const formPriority = ref<"P0" | "P1" | "P2">("P1");
-const formVisibility = ref<VisibilityType>("lab_public");
-const formSummary = ref("");
-const formMetrics = ref("");
+/* ---------------- Derived ---------------- */
+
+const tasksByStage = computed(() => {
+  const map = Object.fromEntries(STAGES.map((s) => [s.id, [] as KanbanTask[]])) as Record<
+    KanbanStage,
+    KanbanTask[]
+  >;
+  const order: Record<Priority, number> = { P0: 0, P1: 1, P2: 2 };
+  for (const t of workspace.kanbanTasks) map[t.stage]?.push(t);
+  for (const list of Object.values(map)) list.sort((a, b) => order[a.priority] - order[b.priority]);
+  return map;
+});
+
+function stageIndex(stage: KanbanStage): number {
+  return Math.max(0, STAGES.findIndex((s) => s.id === stage));
+}
+
+function stageLabel(stage: KanbanStage): string {
+  return STAGES.find((s) => s.id === stage)?.label || stage;
+}
+
+function memberAvatar(id: string): string {
+  const m = workspace.bootstrap?.members.find((x) => x.id === id);
+  return m?.avatar || (m?.name || id).slice(0, 1).toUpperCase();
+}
+
+/* ---------------- Drag & drop ---------------- */
+
+const draggingId = ref<string | null>(null);
+const overStage = ref<KanbanStage | null>(null);
+
+function onDragStart(task: KanbanTask, e: DragEvent) {
+  draggingId.value = task.id;
+  e.dataTransfer?.setData("text/plain", task.id);
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+}
+
+function onDragEnd() {
+  draggingId.value = null;
+  overStage.value = null;
+}
+
+function onDragLeave(stage: KanbanStage, e: DragEvent) {
+  const target = e.currentTarget as HTMLElement;
+  if (!target.contains(e.relatedTarget as Node | null) && overStage.value === stage) {
+    overStage.value = null;
+  }
+}
+
+async function onDrop(stage: KanbanStage) {
+  const id = draggingId.value;
+  onDragEnd();
+  const task = workspace.kanbanTasks.find((t) => t.id === id);
+  if (!task || task.stage === stage) return;
+  await patchTask(task, { stage });
+}
+
+/* ---------------- Persistence ---------------- */
+
+async function patchTask(task: KanbanTask, fields: Partial<KanbanTask>): Promise<boolean> {
+  const previous = { ...task };
+  Object.assign(task, fields);
+  try {
+    await apiFetch(`/api/kanban/${encodeURIComponent(task.id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(fields)
+    });
+    return true;
+  } catch (err) {
+    Object.assign(task, previous);
+    notify(err instanceof Error ? err.message : "保存失败");
+    return false;
+  }
+}
+
+/* ---------------- Detail / create panel ---------------- */
+
+const panelOpen = ref(false);
+const panelMode = ref<"edit" | "create">("edit");
+const activeId = ref<string | null>(null);
 const submitting = ref(false);
+const titleInput = ref<HTMLTextAreaElement | null>(null);
 
-const stageLabelMap = computed(() =>
-  Object.fromEntries(STAGES.map((s) => [s.id, s.label]))
+const draft = reactive({
+  title: "",
+  stage: "lit_review" as KanbanStage,
+  priority: "P1" as Priority,
+  visibility: "lab_public" as VisibilityType,
+  metricsBadge: "",
+  summary: ""
+});
+
+const activeTask = computed(() => workspace.kanbanTasks.find((t) => t.id === activeId.value) || null);
+const draftOwnerId = computed(() =>
+  panelMode.value === "edit" && activeTask.value ? activeTask.value.ownerId : workspace.memberId
 );
 
-function tasksInStage(stage: KanbanStage): KanbanTask[] {
-  return workspace.kanbanTasks.filter((t) => t.stage === stage);
+function openTask(task: KanbanTask) {
+  panelMode.value = "edit";
+  activeId.value = task.id;
+  draft.title = task.title;
+  draft.stage = task.stage;
+  draft.priority = task.priority;
+  draft.visibility = task.visibility;
+  draft.metricsBadge = task.metricsBadge || "";
+  draft.summary = task.summary === PLACEHOLDER_SUMMARY ? "" : task.summary;
+  panelOpen.value = true;
 }
 
-function nextStageOf(stage: KanbanStage): KanbanStage | null {
-  const idx = STAGES.findIndex((s) => s.id === stage);
-  return idx >= 0 && idx < STAGES.length - 1 ? STAGES[idx + 1].id : null;
+function openCreate(stage: KanbanStage = "lit_review") {
+  panelMode.value = "create";
+  activeId.value = null;
+  draft.title = "";
+  draft.stage = stage;
+  draft.priority = "P1";
+  draft.visibility = workspace.space === "personal" ? "private" : "lab_public";
+  draft.metricsBadge = "";
+  draft.summary = "";
+  panelOpen.value = true;
+  void nextTick(() => titleInput.value?.focus());
 }
 
-function openCreate(defaultStage: KanbanStage = "lit_review") {
-  formTitle.value = "";
-  formStage.value = defaultStage;
-  formPriority.value = "P1";
-  formVisibility.value = workspace.space === "personal" ? "private" : "lab_public";
-  formSummary.value = "";
-  formMetrics.value = "";
-  newDrawerOpen.value = true;
+function closePanel() {
+  panelOpen.value = false;
 }
 
-async function createTask() {
-  if (!formTitle.value.trim()) return;
+/** In edit mode every change is saved in place; create mode waits for submit. */
+async function commit(field: "title" | "stage" | "priority" | "visibility" | "metricsBadge" | "summary") {
+  if (panelMode.value !== "edit" || !activeTask.value) return;
+  const task = activeTask.value;
+  let value: string | null = draft[field];
+  if (field === "title") {
+    value = draft.title.trim();
+    if (!value) {
+      draft.title = task.title;
+      return;
+    }
+  }
+  if (field === "metricsBadge") value = draft.metricsBadge.trim() || null;
+  if (field === "summary") value = draft.summary.trim() || PLACEHOLDER_SUMMARY;
+  const current = (task as unknown as Record<string, unknown>)[field] ?? null;
+  if (current === value) return;
+  const ok = await patchTask(task, { [field]: value } as Partial<KanbanTask>);
+  if (!ok) openTask(task);
+  else if (field === "visibility") notify(value === "lab_public" ? "已公开到课题组" : "已设为仅自己可见");
+}
+
+function setVisibility(v: VisibilityType) {
+  if (v === "private" && !workspace.authenticated) {
+    openAuth();
+    return;
+  }
+  draft.visibility = v;
+  void commit("visibility");
+}
+
+async function submitCreate() {
+  if (!draft.title.trim() || submitting.value) return;
   submitting.value = true;
   try {
     await apiFetch("/api/kanban", {
       method: "POST",
       body: JSON.stringify({
-        title: formTitle.value.trim(),
-        stage: formStage.value,
-        priority: formPriority.value,
-        visibility: formVisibility.value,
-        summary: formSummary.value.trim() || "待推进",
-        metricsBadge: formMetrics.value.trim() || undefined,
+        title: draft.title.trim(),
+        stage: draft.stage,
+        priority: draft.priority,
+        visibility: draft.visibility,
+        summary: draft.summary.trim() || undefined,
+        metricsBadge: draft.metricsBadge.trim() || undefined,
         ownerId: workspace.memberId
       })
     });
-    newDrawerOpen.value = false;
-    notify("科研卡片已创建");
+    panelOpen.value = false;
     await refreshWorkspace();
   } catch (err) {
     notify(err instanceof Error ? err.message : "创建失败");
@@ -82,415 +209,627 @@ async function createTask() {
   }
 }
 
-async function moveNext(task: KanbanTask) {
-  const next = nextStageOf(task.stage);
-  if (!next) return;
-  try {
-    await apiFetch(`/api/kanban/${encodeURIComponent(task.id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ stage: next })
-    });
-    notify(`已推进至「${stageLabelMap.value[next]}」`);
-    await refreshWorkspace();
-  } catch (err) {
-    notify(err instanceof Error ? err.message : "更新失败");
+function onTitleKeydown(e: KeyboardEvent) {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    if (panelMode.value === "create") void submitCreate();
+    else (e.target as HTMLTextAreaElement).blur();
   }
 }
 
-async function promoteTask(task: KanbanTask) {
-  try {
-    await apiFetch(`/api/kanban/${encodeURIComponent(task.id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ visibility: "lab_public" })
-    });
-    notify("已推荐公开至课题组看板");
-    await refreshWorkspace();
-  } catch (err) {
-    notify(err instanceof Error ? err.message : "操作失败");
+function onPanelKeydown(e: KeyboardEvent) {
+  if (panelMode.value === "create" && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    void submitCreate();
   }
 }
+
+/* Auto-growing borderless textareas */
+function resize(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
+}
+const vAutogrow = {
+  mounted(el: HTMLTextAreaElement) {
+    resize(el);
+    el.addEventListener("input", () => resize(el));
+  },
+  updated(el: HTMLTextAreaElement) {
+    resize(el);
+  }
+};
+
+/* "C" creates a task, as in Linear */
+function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.key !== "c" || e.metaKey || e.ctrlKey || e.altKey) return;
+  const el = e.target as HTMLElement | null;
+  if (el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName))) return;
+  if (panelOpen.value || workspace.commandPaletteOpen || workspace.authModalOpen || workspace.settingsDrawerOpen) return;
+  e.preventDefault();
+  openCreate();
+}
+
+onMounted(() => window.addEventListener("keydown", onGlobalKeydown));
+onUnmounted(() => window.removeEventListener("keydown", onGlobalKeydown));
 </script>
 
 <template>
-  <div class="view-container">
+  <div class="view-container kanban">
     <div class="page-header">
-      <div>
-        <h1 class="page-title">研究流水线看板</h1>
-        <p class="page-subtitle">
-          从闭源文献调研、创新查重、RTX 3090 消融验证到 Story 写作与投稿的全生命周期追踪
-        </p>
-      </div>
+      <h1 class="page-title">研究看板</h1>
       <div class="header-actions">
-        <div class="segmented">
+        <div class="view-switch" role="group" aria-label="视图">
           <button
-            class="segmented-item"
-            :class="{ active: viewMode === 'board' }"
             type="button"
+            :class="{ active: viewMode === 'board' }"
+            title="看板"
             @click="viewMode = 'board'"
           >
-            <KanbanSquare :size="13" />
-            <span>看板</span>
+            <KanbanSquare :size="15" :stroke-width="1.6" />
           </button>
           <button
-            class="segmented-item"
-            :class="{ active: viewMode === 'list' }"
             type="button"
+            :class="{ active: viewMode === 'list' }"
+            title="列表"
             @click="viewMode = 'list'"
           >
-            <LayoutList :size="13" />
-            <span>列表</span>
+            <LayoutList :size="15" :stroke-width="1.6" />
           </button>
         </div>
-        <button class="btn btn-primary" type="button" @click="openCreate()">
-          <Plus :size="15" />
-          <span>新建任务</span>
+        <button class="btn btn-primary btn-sm" type="button" title="新建任务 (C)" @click="openCreate()">
+          <Plus :size="14" :stroke-width="2" />
+          <span>新建</span>
         </button>
       </div>
     </div>
 
-    <!-- Board View -->
-    <div v-if="viewMode === 'board'" class="board-grid">
-      <section v-for="stage in STAGES" :key="stage.id" class="board-column">
+    <!-- Board -->
+    <div v-if="viewMode === 'board'" class="board">
+      <section v-for="stage in STAGES" :key="stage.id" class="column">
         <header class="column-head">
-          <div class="column-head-left">
-            <span class="stage-dot" :style="{ background: stage.dotColor }" />
-            <span class="column-title">{{ stage.label }}</span>
-            <span class="column-count tabular">{{ tasksInStage(stage.id).length }}</span>
-          </div>
-          <button
-            class="icon-btn"
-            type="button"
-            :title="`在${stage.label}新建任务`"
-            @click="openCreate(stage.id)"
-          >
-            <Plus :size="14" />
+          <StageGlyph :index="stageIndex(stage.id)" />
+          <span class="column-title">{{ stage.label }}</span>
+          <span class="column-count tabular">{{ tasksByStage[stage.id].length }}</span>
+          <button class="column-add" type="button" :title="`添加到${stage.label}`" @click="openCreate(stage.id)">
+            <Plus :size="14" :stroke-width="1.8" />
           </button>
         </header>
 
-        <div class="column-stack">
-          <article v-for="task in tasksInStage(stage.id)" :key="task.id" class="task-card">
-            <div class="task-top">
-              <span
-                class="tag"
-                :class="
-                  task.priority === 'P0'
-                    ? 'tag-rose'
-                    : task.priority === 'P1'
-                      ? 'tag-blue'
-                      : 'tag-neutral'
-                "
-              >
-                {{ task.priority }}
-              </span>
-              <span class="task-owner">{{ memberNameById(task.ownerId) }}</span>
-            </div>
-
-            <h3 class="task-title">{{ task.title }}</h3>
-            <p class="task-summary">{{ task.summary }}</p>
-
-            <div class="task-foot">
-              <div class="task-badges">
-                <span class="vis-pill" :title="task.visibility === 'lab_public' ? '课题组公开' : '个人私密'">
-                  <Globe v-if="task.visibility === 'lab_public'" :size="12" />
-                  <Lock v-else :size="12" />
-                </span>
-                <span v-if="task.metricsBadge" class="metric-chip tabular">{{ task.metricsBadge }}</span>
-              </div>
-
-              <div class="task-ops">
-                <button
-                  v-if="task.visibility === 'private'"
-                  class="btn btn-ghost btn-xs"
-                  type="button"
-                  title="推荐公开到课题组"
-                  @click="promoteTask(task)"
-                >
-                  <Share2 :size="12" />
-                </button>
-                <button
-                  v-if="nextStageOf(task.stage)"
-                  class="btn btn-ghost btn-xs"
-                  type="button"
-                  @click="moveNext(task)"
-                >
-                  <span>推进</span>
-                  <ArrowRight :size="12" />
-                </button>
-              </div>
+        <div
+          class="column-body"
+          :class="{ 'is-over': overStage === stage.id && draggingId }"
+          @dragover.prevent="overStage = stage.id"
+          @dragleave="onDragLeave(stage.id, $event)"
+          @drop.prevent="onDrop(stage.id)"
+        >
+          <article
+            v-for="task in tasksByStage[stage.id]"
+            :key="task.id"
+            class="card"
+            :class="{ dragging: draggingId === task.id }"
+            draggable="true"
+            tabindex="0"
+            @dragstart="onDragStart(task, $event)"
+            @dragend="onDragEnd"
+            @click="openTask(task)"
+            @keydown.enter="openTask(task)"
+          >
+            <h3 class="card-title">{{ task.title }}</h3>
+            <div class="card-meta">
+              <PriorityGlyph :priority="task.priority" />
+              <Lock v-if="task.visibility === 'private'" :size="12" :stroke-width="1.8" class="card-lock" />
+              <span class="card-spacer" />
+              <span class="avatar" :title="memberNameById(task.ownerId)">{{ memberAvatar(task.ownerId) }}</span>
             </div>
           </article>
-
-          <div v-if="tasksInStage(stage.id).length === 0" class="column-empty">暂无任务</div>
         </div>
       </section>
     </div>
 
-    <!-- Compact List View -->
-    <div v-else class="table-shell">
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>任务标题</th>
-            <th>阶段</th>
-            <th>优先级</th>
-            <th>负责人</th>
-            <th>空间</th>
-            <th>指标摘要</th>
-            <th style="text-align: right">操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="task in workspace.kanbanTasks" :key="task.id">
-            <td>
-              <div class="list-title">{{ task.title }}</div>
-              <div class="list-sub">{{ task.summary }}</div>
-            </td>
-            <td><span class="tag tag-neutral">{{ stageLabelMap[task.stage] }}</span></td>
-            <td><span class="tag tag-blue">{{ task.priority }}</span></td>
-            <td>{{ memberNameById(task.ownerId) }}</td>
-            <td>
-              <span class="tag" :class="task.visibility === 'lab_public' ? 'tag-emerald' : 'tag-amber'">
-                {{ task.visibility === "lab_public" ? "课题组公开" : "个人私密" }}
-              </span>
-            </td>
-            <td class="tabular">{{ task.metricsBadge || "—" }}</td>
-            <td style="text-align: right; white-space: nowrap">
-              <button
-                v-if="task.visibility === 'private'"
-                class="btn btn-ghost btn-xs"
-                type="button"
-                @click="promoteTask(task)"
-              >
-                公开
-              </button>
-              <button
-                v-if="nextStageOf(task.stage)"
-                class="btn btn-secondary btn-xs"
-                type="button"
-                @click="moveNext(task)"
-              >
-                推进
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <!-- List -->
+    <div v-else class="list">
+      <template v-for="stage in STAGES" :key="stage.id">
+        <section v-if="tasksByStage[stage.id].length" class="list-group">
+          <header class="list-group-head">
+            <StageGlyph :index="stageIndex(stage.id)" />
+            <span class="column-title">{{ stage.label }}</span>
+            <span class="column-count tabular">{{ tasksByStage[stage.id].length }}</span>
+          </header>
+          <button
+            v-for="task in tasksByStage[stage.id]"
+            :key="task.id"
+            class="list-row"
+            type="button"
+            @click="openTask(task)"
+          >
+            <PriorityGlyph :priority="task.priority" />
+            <span class="list-title">{{ task.title }}</span>
+            <Lock v-if="task.visibility === 'private'" :size="12" :stroke-width="1.8" class="card-lock" />
+            <span class="avatar" :title="memberNameById(task.ownerId)">{{ memberAvatar(task.ownerId) }}</span>
+          </button>
+        </section>
+      </template>
+      <div v-if="!workspace.kanbanTasks.length" class="list-empty">还没有任务</div>
     </div>
 
-    <!-- Create Task Drawer -->
-    <SlideDrawer
-      :open="newDrawerOpen"
-      title="新建科研任务卡片"
-      subtitle="私密卡片仅个人可见，实验或构想成熟后可一键公开至课题组看板"
-      @close="newDrawerOpen = false"
-    >
-      <form class="form-stack" @submit.prevent="createTask">
-        <label class="field">
-          <span class="field-label">任务标题</span>
-          <input
-            v-model="formTitle"
-            class="input"
-            type="text"
-            placeholder="例如：对比 RepoGraph 与 SWE-agent 在 Defects4J 上的调用链召回"
-            required
-          />
-        </label>
-        <div class="form-grid-2">
-          <label class="field">
-            <span class="field-label">所处阶段</span>
-            <select v-model="formStage" class="select">
-              <option v-for="s in STAGES" :key="s.id" :value="s.id">{{ s.label }}</option>
-            </select>
-          </label>
-          <label class="field">
-            <span class="field-label">优先级</span>
-            <select v-model="formPriority" class="select">
-              <option value="P0">P0 · 核心主线</option>
-              <option value="P1">P1 · 常规推进</option>
-              <option value="P2">P2 · 探索备选</option>
-            </select>
-          </label>
+    <!-- Detail / Create panel -->
+    <SlideDrawer :open="panelOpen" width="560px" @close="closePanel">
+      <template #header>
+        <div class="panel-crumb">
+          <template v-if="panelMode === 'edit'">
+            <StageGlyph :index="stageIndex(draft.stage)" :size="13" />
+            <span>{{ stageLabel(draft.stage) }}</span>
+          </template>
+          <span v-else>新建任务</span>
         </div>
-        <div class="form-grid-2">
-          <label class="field">
-            <span class="field-label">可见性</span>
-            <select v-model="formVisibility" class="select">
-              <option value="lab_public">课题组公共空间</option>
-              <option value="private">个人私密空间</option>
-            </select>
-          </label>
-          <label class="field">
-            <span class="field-label">关键指标标签（可选）</span>
-            <input v-model="formMetrics" class="input" type="text" placeholder="如 VRAM 21GB / Pass@1 +4.2%" />
-          </label>
-        </div>
-        <label class="field">
-          <span class="field-label">进展摘要 / 下一步行动</span>
-          <textarea v-model="formSummary" class="textarea" rows="4" placeholder="简述当前阻塞点或下一步验证计划..." />
-        </label>
-        <div style="display: flex; justify-content: flex-end; gap: 8px">
-          <button class="btn btn-ghost" type="button" @click="newDrawerOpen = false">取消</button>
-          <button class="btn btn-primary" type="submit" :disabled="submitting">创建任务</button>
-        </div>
-      </form>
+      </template>
+
+      <div class="panel" @keydown="onPanelKeydown">
+        <textarea
+          ref="titleInput"
+          v-model="draft.title"
+          v-autogrow
+          class="panel-title"
+          rows="1"
+          placeholder="任务标题"
+          @keydown="onTitleKeydown"
+          @blur="commit('title')"
+        />
+
+        <dl class="props">
+          <dt>阶段</dt>
+          <dd>
+            <label class="prop-control">
+              <StageGlyph :index="stageIndex(draft.stage)" :size="13" />
+              <select v-model="draft.stage" @change="commit('stage')">
+                <option v-for="s in STAGES" :key="s.id" :value="s.id">{{ s.label }}</option>
+              </select>
+            </label>
+          </dd>
+
+          <dt>优先级</dt>
+          <dd>
+            <label class="prop-control">
+              <PriorityGlyph :priority="draft.priority" :size="13" />
+              <select v-model="draft.priority" @change="commit('priority')">
+                <option v-for="p in PRIORITIES" :key="p.id" :value="p.id">{{ p.label }}</option>
+              </select>
+            </label>
+          </dd>
+
+          <dt>负责人</dt>
+          <dd>
+            <span class="prop-static">
+              <span class="avatar">{{ memberAvatar(draftOwnerId) }}</span>
+              {{ memberNameById(draftOwnerId) }}
+            </span>
+          </dd>
+
+          <dt>可见</dt>
+          <dd>
+            <div class="vis-switch" role="group">
+              <button
+                type="button"
+                :class="{ active: draft.visibility === 'lab_public' }"
+                @click="setVisibility('lab_public')"
+              >
+                课题组
+              </button>
+              <button
+                type="button"
+                :class="{ active: draft.visibility === 'private' }"
+                @click="setVisibility('private')"
+              >
+                仅自己
+              </button>
+            </div>
+          </dd>
+
+          <dt>指标</dt>
+          <dd>
+            <input
+              v-model="draft.metricsBadge"
+              class="prop-input tabular"
+              type="text"
+              placeholder="未填写"
+              @blur="commit('metricsBadge')"
+              @keydown.enter="($event.target as HTMLInputElement).blur()"
+            />
+          </dd>
+        </dl>
+
+        <textarea
+          v-model="draft.summary"
+          v-autogrow
+          class="panel-notes"
+          rows="3"
+          placeholder="添加描述…"
+          @blur="commit('summary')"
+        />
+      </div>
+
+      <template v-if="panelMode === 'create'" #footer>
+        <button class="btn btn-ghost btn-sm" type="button" @click="closePanel">取消</button>
+        <button
+          class="btn btn-primary btn-sm"
+          type="button"
+          :disabled="!draft.title.trim() || submitting"
+          @click="submitCreate"
+        >
+          创建
+        </button>
+      </template>
     </SlideDrawer>
   </div>
 </template>
 
 <style scoped>
-.board-grid {
+/* ---------- Header controls ---------- */
+.view-switch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: rgba(24, 24, 27, 0.045);
+}
+
+.view-switch button {
+  width: 30px;
+  height: 26px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 140ms var(--ease-out);
+}
+
+.view-switch button.active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-xs);
+}
+
+/* ---------- Board ---------- */
+.board {
   display: grid;
-  grid-template-columns: repeat(5, minmax(220px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(5, minmax(184px, 1fr));
+  gap: 16px;
   align-items: start;
   overflow-x: auto;
-  padding-bottom: 12px;
+  scrollbar-width: none;
 }
 
-.board-column {
-  background: var(--bg-sidebar);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  padding: 10px;
-  min-height: 440px;
+.column {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  min-width: 0;
 }
 
-.column-head {
+.column-head,
+.list-group-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 2px 4px;
-}
-
-.column-head-left {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-.stage-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+  gap: 8px;
+  height: 32px;
+  padding: 0 4px;
+  margin-bottom: 6px;
 }
 
 .column-title {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--ink-primary);
 }
 
 .column-count {
-  font-size: 11.5px;
+  font-size: 12.5px;
   color: var(--ink-muted);
 }
 
-.column-stack {
+.column-add {
+  margin-left: auto;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 140ms var(--ease-out), background 140ms var(--ease-out);
+}
+
+.column:hover .column-add,
+.column-add:focus-visible {
+  opacity: 1;
+}
+
+.column-add:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.column-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-height: 160px;
+  padding: 2px;
+  margin: -2px;
+  border-radius: var(--radius-md);
+  transition: background 160ms var(--ease-out);
 }
 
-.task-card {
+.board::-webkit-scrollbar {
+  display: none;
+}
+
+.column-body.is-over {
+  background: rgba(24, 24, 27, 0.035);
+}
+
+/* ---------- Card ---------- */
+.card {
+  padding: 13px 14px 12px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  padding: 12px;
+  border-radius: var(--radius-md);
   box-shadow: var(--shadow-xs);
-  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+  cursor: pointer;
+  outline: none;
+  transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out),
+    opacity 160ms var(--ease-out);
 }
 
-.task-card:hover {
-  border-color: var(--border-strong);
+.card:hover,
+.card:focus-visible {
+  border-color: var(--border-default);
   box-shadow: var(--shadow-sm);
 }
 
-.task-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 7px;
+.card.dragging {
+  opacity: 0.4;
 }
 
-.task-owner {
-  font-size: 11.5px;
-  color: var(--ink-tertiary);
-}
-
-.task-title {
-  margin: 0 0 6px;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.42;
-  color: var(--ink-primary);
-}
-
-.task-summary {
-  margin: 0 0 10px;
-  font-size: 12px;
+.card-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 500;
   line-height: 1.5;
-  color: var(--ink-tertiary);
+  color: var(--ink-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
-.task-foot {
+.card-meta {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
+  gap: 8px;
+  margin-top: 14px;
 }
 
-.task-badges {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
+.card-spacer {
+  flex: 1;
 }
 
-.vis-pill {
+.card-lock {
   color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.avatar {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
 }
 
-.metric-chip {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--ink-secondary);
-  background: var(--bg-subtle);
-  padding: 1px 6px;
-  border-radius: 4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 115px;
+/* ---------- List ---------- */
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
 }
 
-.task-ops {
+.list-group-head {
+  padding: 0 12px;
+  margin-bottom: 2px;
+}
+
+.list-row {
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 12px;
+  text-align: left;
+  color: var(--ink-primary);
+  transition: background 120ms var(--ease-out);
 }
 
-.column-empty {
-  text-align: center;
-  padding: 28px 10px;
-  font-size: 12px;
-  color: var(--ink-muted);
+.list-row:hover {
+  background: var(--bg-hover);
 }
 
 .list-title {
-  font-weight: 600;
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list-empty {
+  padding: 80px 0;
+  text-align: center;
+  color: var(--ink-muted);
+}
+
+/* ---------- Panel ---------- */
+.panel-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--ink-tertiary);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-title,
+.panel-notes {
+  width: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  padding: 0;
+  overflow: hidden;
   color: var(--ink-primary);
 }
 
-.list-sub {
-  font-size: 12px;
+.panel-title {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.018em;
+}
+
+.panel-title::placeholder,
+.panel-notes::placeholder,
+.prop-input::placeholder {
+  color: var(--ink-muted);
+}
+
+.props {
+  display: grid;
+  grid-template-columns: 88px 1fr;
+  align-items: center;
+  row-gap: 4px;
+  margin: 28px 0;
+  padding-bottom: 28px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.props dt {
+  font-size: 13px;
   color: var(--ink-tertiary);
-  margin-top: 2px;
+}
+
+.props dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.prop-control,
+.prop-static,
+.prop-input {
+  height: 32px;
+  padding: 0 8px;
+  margin-left: -8px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+
+.prop-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background 120ms var(--ease-out);
+}
+
+.prop-control:hover,
+.prop-input:hover {
+  background: var(--bg-hover);
+}
+
+.prop-control select {
+  appearance: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 0;
+  font-size: 13px;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.prop-static {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.prop-input {
+  width: calc(100% + 8px);
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  transition: background 120ms var(--ease-out);
+}
+
+.prop-input:focus {
+  background: var(--bg-hover);
+}
+
+.vis-switch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: rgba(24, 24, 27, 0.045);
+}
+
+.vis-switch button {
+  height: 26px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: 12.5px;
+  transition: all 140ms var(--ease-out);
+}
+
+.vis-switch button.active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-xs);
+}
+
+.panel-notes {
+  font-size: 14px;
+  line-height: 1.75;
+  min-height: 120px;
+}
+
+@media (max-width: 900px) {
+  .board {
+    grid-template-columns: repeat(5, 248px);
+  }
 }
 </style>

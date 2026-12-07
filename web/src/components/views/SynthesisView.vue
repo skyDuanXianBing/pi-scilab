@@ -54,9 +54,6 @@ async function generate() {
     <div class="page-header">
       <div>
         <h1 class="page-title">矩阵与深度综述工坊</h1>
-        <p class="page-subtitle">
-          自动梳理方法流派、学术演进时间线与 Dataset × Metric × Baseline 对比矩阵（融合 PDF 实测数值）
-        </p>
       </div>
       <div class="header-actions">
         <button class="btn btn-primary" type="button" :disabled="generating" @click="generate">

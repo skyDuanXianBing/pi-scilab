@@ -209,7 +209,6 @@ async function promoteEntry(entry: KBEntry) {
     <SlideDrawer
       :open="newDrawerOpen"
       title="记录科研笔记"
-      subtitle="同步写入 SQLite FTS5 索引与本地 Obsidian 兼容 Markdown 文件"
       width="520px"
       @close="newDrawerOpen = false"
     >

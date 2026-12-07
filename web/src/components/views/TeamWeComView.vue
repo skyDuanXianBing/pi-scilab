@@ -137,9 +137,6 @@ async function sendTestPush() {
     <div class="page-header">
       <div>
         <h1 class="page-title">同门协同与企业微信</h1>
-        <p class="page-subtitle">
-          成员技能图谱智能路由求助、群内 `@Pi-SciLab` 双向指令联调与企微简报推送流
-        </p>
       </div>
       <div class="header-actions">
         <button class="btn btn-secondary" type="button" @click="openWeComConfig">
@@ -275,7 +272,6 @@ async function sendTestPush() {
     <SlideDrawer
       :open="helpDrawerOpen"
       title="向课题组同门求助 (#41)"
-      subtitle="系统将先检索公共踩坑库，再按同门技能标签自动匹配最合适人选并发送企微卡片"
       @close="helpDrawerOpen = false"
     >
       <form class="form-stack" @submit.prevent="submitHelp">
@@ -310,7 +306,6 @@ async function sendTestPush() {
     <SlideDrawer
       :open="wecomDrawerOpen"
       title="企业微信推送与回调配置"
-      subtitle="支持官方 @wecom/cli、群机器人 Webhook 与加密回调 /api/wecom/callback"
       width="500px"
       @close="wecomDrawerOpen = false"
     >

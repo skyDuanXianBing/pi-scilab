@@ -1,11 +1,8 @@
 <script setup lang="ts">
-import { computed } from "vue";
 import {
   BookOpen,
   Cpu,
-  Globe,
   KanbanSquare,
-  Lock,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
@@ -13,49 +10,23 @@ import {
   Search,
   Settings,
   Table2,
-  UserCheck,
   LogIn
 } from "lucide-vue-next";
 import { openAuth, switchSpace, workspace } from "../stores/workspace";
 import type { NavRoute } from "../types/scilab";
 
-const navGroups: Array<{
-  label: string;
-  items: Array<{
-    id: NavRoute;
-    label: string;
-    icon: unknown;
-    badge?: () => number | null;
-  }>;
-}> = [
-  {
-    label: "科研流水线",
-    items: [
-      { id: "kanban", label: "研究看板", icon: KanbanSquare, badge: () => workspace.bootstrap?.counts.kanbanTasks ?? null },
-      { id: "literature", label: "文献雷达", icon: Radar, badge: () => workspace.bootstrap?.counts.papers ?? null },
-      { id: "synthesis", label: "矩阵与综述", icon: Table2, badge: () => workspace.selectedPaperIds.length || null }
-    ]
-  },
-  {
-    label: "知识与智能体",
-    items: [
-      { id: "kb", label: "双空间知识库", icon: BookOpen, badge: () => workspace.bootstrap?.counts.kbEntries ?? null },
-      { id: "agents", label: "Pi 技能与审查", icon: Cpu, badge: () => workspace.bootstrap?.piStatus.skills.length ?? null }
-    ]
-  },
-  {
-    label: "协同与推送",
-    items: [
-      { id: "team", label: "同门与企微", icon: MessageSquare, badge: () => workspace.bootstrap?.counts.helpRequests ?? null }
-    ]
-  }
+const navGroups: Array<Array<{ id: NavRoute; label: string; icon: unknown }>> = [
+  [
+    { id: "kanban", label: "研究看板", icon: KanbanSquare },
+    { id: "literature", label: "文献雷达", icon: Radar },
+    { id: "synthesis", label: "矩阵与综述", icon: Table2 }
+  ],
+  [
+    { id: "kb", label: "知识库", icon: BookOpen },
+    { id: "agents", label: "智能体", icon: Cpu },
+    { id: "team", label: "同门协作", icon: MessageSquare }
+  ]
 ];
-
-const llmBadge = computed(() => {
-  const pi = workspace.bootstrap?.piStatus;
-  if (!pi) return "初始化中";
-  return pi.activeLlmReady ? `${pi.configuredProvider}/${pi.configuredModel}` : "Pi 1.8 · 离线引擎";
-});
 
 function navigate(route: NavRoute) {
   workspace.activeRoute = route;
@@ -71,70 +42,40 @@ function navigate(route: NavRoute) {
       'mobile-open': workspace.mobileSidebarOpen
     }"
   >
-    <!-- Brand -->
     <div class="sidebar-brand">
       <div class="brand-left" @click="navigate('kanban')">
         <span class="brand-logo" aria-hidden="true">π</span>
-        <div v-if="!workspace.sidebarCollapsed" class="brand-copy">
-          <span class="brand-name">Pi-SciLab</span>
-          <span class="brand-sub">AI · SE Research Lab</span>
-        </div>
+        <span v-if="!workspace.sidebarCollapsed" class="brand-name">SciLab</span>
+        <span v-if="!workspace.sidebarCollapsed && workspace.staticDemo" class="brand-demo">预览</span>
       </div>
       <button
         class="icon-btn collapse-btn"
         type="button"
-        :title="workspace.sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+        :title="workspace.sidebarCollapsed ? '展开' : '收起'"
         @click="workspace.sidebarCollapsed = !workspace.sidebarCollapsed"
       >
-        <PanelLeftOpen v-if="workspace.sidebarCollapsed" :size="15" :stroke-width="1.75" />
-        <PanelLeftClose v-else :size="15" :stroke-width="1.75" />
+        <PanelLeftOpen v-if="workspace.sidebarCollapsed" :size="15" :stroke-width="1.6" />
+        <PanelLeftClose v-else :size="15" :stroke-width="1.6" />
       </button>
     </div>
 
-    <!-- Dual Space Switcher (Feishu-style) -->
-    <div v-if="!workspace.sidebarCollapsed" class="sidebar-block">
-      <div class="space-toggle" role="group" aria-label="双空间切换">
-        <button
-          class="space-opt"
-          :class="{ active: workspace.space === 'lab' }"
-          type="button"
-          @click="switchSpace('lab')"
-        >
-          <Globe :size="13" :stroke-width="1.8" />
-          <span>课题组公共</span>
-        </button>
-        <button
-          class="space-opt"
-          :class="{ active: workspace.space === 'personal' }"
-          type="button"
-          @click="switchSpace('personal')"
-        >
-          <Lock :size="13" :stroke-width="1.8" />
-          <span>我的私密</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- Command Palette Trigger -->
     <div class="sidebar-block">
       <button
-        class="cmd-trigger"
+        class="nav-item"
         type="button"
-        :title="workspace.sidebarCollapsed ? '快捷命令 (⌘K)' : undefined"
+        :title="workspace.sidebarCollapsed ? '搜索' : undefined"
         @click="workspace.commandPaletteOpen = true"
       >
-        <Search :size="14" :stroke-width="1.8" />
-        <span v-if="!workspace.sidebarCollapsed" class="cmd-placeholder">快速跳转或检索...</span>
+        <Search :size="15" :stroke-width="1.6" class="nav-icon" />
+        <span v-if="!workspace.sidebarCollapsed" class="nav-label">搜索</span>
         <kbd v-if="!workspace.sidebarCollapsed" class="kbd-hint">⌘K</kbd>
       </button>
     </div>
 
-    <!-- Navigation Groups -->
     <nav class="sidebar-nav" aria-label="主导航">
-      <div v-for="group in navGroups" :key="group.label" class="nav-group">
-        <div v-if="!workspace.sidebarCollapsed" class="nav-group-label">{{ group.label }}</div>
+      <div v-for="(group, gi) in navGroups" :key="gi" class="nav-group">
         <button
-          v-for="item in group.items"
+          v-for="item in group"
           :key="item.id"
           class="nav-item"
           :class="{ active: workspace.activeRoute === item.id }"
@@ -142,59 +83,59 @@ function navigate(route: NavRoute) {
           :title="workspace.sidebarCollapsed ? item.label : undefined"
           @click="navigate(item.id)"
         >
-          <component :is="item.icon" :size="16" :stroke-width="1.75" class="nav-icon" />
+          <component :is="item.icon" :size="15" :stroke-width="1.6" class="nav-icon" />
           <span v-if="!workspace.sidebarCollapsed" class="nav-label">{{ item.label }}</span>
-          <span
-            v-if="!workspace.sidebarCollapsed && item.badge && item.badge()"
-            class="nav-count tabular"
-          >
-            {{ item.badge() }}
-          </span>
         </button>
       </div>
     </nav>
 
-    <!-- Sidebar Footer: Runtime + Settings + Member Account -->
     <div class="sidebar-footer">
-      <button
-        class="footer-row"
-        type="button"
-        :title="workspace.sidebarCollapsed ? '模型与 PDF 设置' : undefined"
-        @click="workspace.settingsDrawerOpen = true"
-      >
-        <Settings :size="15" :stroke-width="1.75" />
-        <div v-if="!workspace.sidebarCollapsed" class="footer-meta">
-          <span class="footer-title">模型与 PDF 引擎</span>
-          <span class="footer-sub">{{ llmBadge }}</span>
-        </div>
-      </button>
+      <div v-if="!workspace.sidebarCollapsed" class="space-toggle" role="group" aria-label="空间">
+        <button
+          class="space-opt"
+          :class="{ active: workspace.space === 'lab' }"
+          type="button"
+          @click="switchSpace('lab')"
+        >
+          课题组
+        </button>
+        <button
+          class="space-opt"
+          :class="{ active: workspace.space === 'personal' }"
+          type="button"
+          @click="switchSpace('personal')"
+        >
+          我的
+        </button>
+      </div>
 
-      <button
-        class="account-card"
-        type="button"
-        :title="workspace.sidebarCollapsed ? '成员账号' : undefined"
-        @click="openAuth()"
-      >
-        <span class="avatar-circle" :class="{ authed: workspace.authenticated }">
-          <template v-if="workspace.authenticated && workspace.authMember">
-            {{ workspace.authMember.avatar }}
-          </template>
-          <LogIn v-else :size="13" :stroke-width="1.8" />
-        </span>
-        <div v-if="!workspace.sidebarCollapsed" class="footer-meta">
-          <span class="footer-title">
-            {{ workspace.authenticated && workspace.authMember ? workspace.authMember.name : "登录成员账号" }}
+      <div class="footer-row">
+        <button
+          class="account-btn"
+          type="button"
+          :title="workspace.sidebarCollapsed ? '账号' : undefined"
+          @click="openAuth()"
+        >
+          <span class="avatar-circle" :class="{ authed: workspace.authenticated }">
+            <template v-if="workspace.authenticated && workspace.authMember">
+              {{ workspace.authMember.avatar }}
+            </template>
+            <LogIn v-else :size="12" :stroke-width="1.8" />
           </span>
-          <span class="footer-sub">
-            {{ workspace.authenticated && workspace.authMember ? "已鉴权 · 可访问私密空间" : "当前为公共浏览模式" }}
+          <span v-if="!workspace.sidebarCollapsed" class="account-name">
+            {{ workspace.authenticated && workspace.authMember ? workspace.authMember.name : "登录" }}
           </span>
-        </div>
-        <UserCheck
-          v-if="!workspace.sidebarCollapsed && workspace.authenticated"
-          :size="14"
-          class="authed-check"
-        />
-      </button>
+        </button>
+        <button
+          v-if="!workspace.sidebarCollapsed"
+          class="icon-btn"
+          type="button"
+          title="设置"
+          @click="workspace.settingsDrawerOpen = true"
+        >
+          <Settings :size="15" :stroke-width="1.6" />
+        </button>
+      </div>
     </div>
   </aside>
 
@@ -223,132 +164,68 @@ function navigate(route: NavRoute) {
 }
 
 .sidebar-brand {
-  height: var(--topbar-height);
-  padding: 0 12px 0 14px;
+  height: 56px;
+  padding: 0 10px 0 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid var(--border-subtle);
+}
+
+.sidebar.collapsed .sidebar-brand {
+  flex-direction: column;
+  justify-content: center;
+  height: auto;
+  padding: 14px 0 6px;
+  gap: 6px;
 }
 
 .brand-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   min-width: 0;
   cursor: pointer;
 }
 
 .brand-logo {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   background: var(--ink-primary);
   color: #ffffff;
   font-family: var(--font-mono);
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-}
-
-.brand-copy {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
 }
 
 .brand-name {
-  font-size: 13.5px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
   color: var(--ink-primary);
-  line-height: 1.2;
 }
 
-.brand-sub {
+.brand-demo {
   font-size: 11px;
-  color: var(--ink-tertiary);
-  line-height: 1.2;
+  color: var(--ink-muted);
+}
+
+.collapse-btn {
+  opacity: 0;
+  transition: opacity 140ms var(--ease-out), background 140ms var(--ease-out);
+}
+
+.sidebar:hover .collapse-btn,
+.sidebar.collapsed .collapse-btn {
+  opacity: 1;
 }
 
 .sidebar-block {
-  padding: 10px 12px 2px;
-}
-
-.space-toggle {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 2px;
-  padding: 3px;
-  border-radius: var(--radius-sm);
-  background: rgba(15, 23, 42, 0.055);
-}
-
-.space-opt {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 27px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ink-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  transition: all 140ms var(--ease-out);
-}
-
-.space-opt.active {
-  background: var(--bg-surface);
-  color: var(--ink-primary);
-  box-shadow: var(--shadow-xs);
-}
-
-.cmd-trigger {
-  width: 100%;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-default);
-  background: var(--bg-surface);
-  color: var(--ink-tertiary);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  transition: border-color 140ms var(--ease-out), color 140ms var(--ease-out);
-}
-
-.sidebar.collapsed .cmd-trigger {
-  justify-content: center;
-  padding: 0;
-}
-
-.cmd-trigger:hover {
-  border-color: var(--border-strong);
-  color: var(--ink-primary);
-}
-
-.cmd-placeholder {
-  flex: 1;
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.kbd-hint {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  border: 1px solid var(--border-default);
-  background: var(--bg-sidebar);
-  color: var(--ink-tertiary);
+  padding: 4px 10px;
 }
 
 .sidebar-nav {
@@ -358,36 +235,28 @@ function navigate(route: NavRoute) {
   padding: 12px 10px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 20px;
 }
 
 .nav-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-}
-
-.nav-group-label {
-  padding: 0 8px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  color: var(--ink-muted);
+  gap: 1px;
 }
 
 .nav-item {
   width: 100%;
-  height: 34px;
-  padding: 0 9px;
+  height: 32px;
+  padding: 0 10px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-secondary);
   display: flex;
   align-items: center;
-  gap: 9px;
-  font-size: 13px;
-  font-weight: 500;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 450;
   transition: background 120ms var(--ease-out), color 120ms var(--ease-out);
 }
 
@@ -402,14 +271,19 @@ function navigate(route: NavRoute) {
 }
 
 .nav-item.active {
-  background: var(--bg-surface);
+  background: var(--bg-active);
   color: var(--ink-primary);
-  font-weight: 600;
-  box-shadow: var(--shadow-xs);
+  font-weight: 500;
 }
 
-.nav-item.active .nav-icon {
-  color: var(--accent);
+.nav-icon {
+  flex-shrink: 0;
+  color: var(--ink-tertiary);
+}
+
+.nav-item.active .nav-icon,
+.nav-item:hover .nav-icon {
+  color: var(--ink-primary);
 }
 
 .nav-label {
@@ -420,83 +294,94 @@ function navigate(route: NavRoute) {
   white-space: nowrap;
 }
 
-.nav-count {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--ink-tertiary);
-  background: rgba(15, 23, 42, 0.055);
-  padding: 1px 6px;
-  border-radius: var(--radius-full);
+.kbd-hint {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
 }
 
 .sidebar-footer {
   padding: 10px;
-  border-top: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
-.footer-row,
-.account-card {
-  width: 100%;
-  border: 1px solid transparent;
+.space-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: rgba(24, 24, 27, 0.045);
+}
+
+.space-opt {
+  height: 26px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: 12.5px;
+  transition: all 140ms var(--ease-out);
+}
+
+.space-opt.active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-xs);
+}
+
+.footer-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sidebar.collapsed .footer-row {
+  justify-content: center;
+}
+
+.account-btn {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 6px;
+  border: none;
   border-radius: var(--radius-sm);
   background: transparent;
-  padding: 7px 8px;
   display: flex;
   align-items: center;
   gap: 9px;
-  text-align: left;
-  color: var(--ink-secondary);
-  transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out);
+  color: var(--ink-primary);
+  transition: background 140ms var(--ease-out);
 }
 
-.sidebar.collapsed .footer-row,
-.sidebar.collapsed .account-card {
+.sidebar.collapsed .account-btn {
+  flex: 0 0 auto;
   justify-content: center;
-  padding: 8px 0;
+  padding: 0 4px;
 }
 
-.footer-row:hover,
-.account-card:hover {
-  background: var(--bg-surface);
-  border-color: var(--border-subtle);
-  color: var(--ink-primary);
+.account-btn:hover {
+  background: var(--bg-hover);
 }
 
-.footer-meta {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.footer-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.footer-sub {
-  font-size: 11px;
-  color: var(--ink-tertiary);
+.account-name {
+  font-size: 13px;
+  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .avatar-circle {
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   flex-shrink: 0;
   border-radius: 50%;
-  background: rgba(15, 23, 42, 0.08);
+  background: rgba(24, 24, 27, 0.07);
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -504,13 +389,8 @@ function navigate(route: NavRoute) {
 }
 
 .avatar-circle.authed {
-  background: var(--accent);
+  background: var(--ink-primary);
   color: #ffffff;
-}
-
-.authed-check {
-  color: var(--emerald);
-  flex-shrink: 0;
 }
 
 .mobile-backdrop {
@@ -539,7 +419,7 @@ function navigate(route: NavRoute) {
     position: fixed;
     inset: 0;
     z-index: 790;
-    background: rgba(15, 23, 42, 0.28);
+    background: rgba(24, 24, 27, 0.24);
   }
 }
 </style>

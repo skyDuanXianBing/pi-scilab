@@ -110,7 +110,6 @@ async function copyEnv() {
   <SlideDrawer
     :open="workspace.settingsDrawerOpen"
     title="模型与 PDF 解析引擎设置"
-    subtitle="配置将直接注入 Pi 1.8 ModelRuntime，密钥仅脱敏回显"
     width="520px"
     @close="workspace.settingsDrawerOpen = false"
   >
