@@ -6,8 +6,8 @@ visibility: lab_public
 owner: chen
 tags: ["RTX 3090", "FlashAttention", "NaN排查", "实验经验"]
 related_papers: ["seed_tpami_2025_sparse"]
-created_at: 2026-12-06T12:56:14.487Z
-updated_at: 2026-12-06T12:56:14.487Z
+created_at: 2026-12-07T01:53:19.217Z
+updated_at: 2026-12-07T01:53:19.217Z
 ---
 
 # RTX 3090 变长序列 FlashAttention NaN 排查

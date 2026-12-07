@@ -1,3 +1,5 @@
+import { demoApiFetch } from "./demo-adapter.js";
+
 const STAGES = [
   { id: "lit_review", label: "📚 文献调研" },
   { id: "ideation", label: "💡 创新点脑暴" },
@@ -20,6 +22,7 @@ const state = {
   memberId: "chen",
   authenticated: false,
   authMember: null,
+  staticDemoMode: location.hostname.endsWith("github.io"),
   activeTab: "kanban",
   paperFilter: "all",
   bootstrap: null,
@@ -53,25 +56,40 @@ function showToast(msg) {
 }
 
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options
-  });
-  const text = await res.text();
-  let data = null;
-  try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    throw new Error(`HTTP ${res.status}: ${text.slice(0, 120)}`);
+  if (state.staticDemoMode) {
+    return demoApiFetch(path, options);
   }
-  if (!res.ok) {
-    const err = new Error(data?.error || `HTTP ${res.status}`);
-    err.status = res.status;
-    err.authRequired = Boolean(data?.authRequired);
+  try {
+    const res = await fetch(path, {
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options
+    });
+    const text = await res.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      if (path.startsWith("/api/bootstrap")) {
+        state.staticDemoMode = true;
+        return demoApiFetch(path, options);
+      }
+      throw new Error(`HTTP ${res.status}: ${text.slice(0, 120)}`);
+    }
+    if (!res.ok) {
+      const err = new Error(data?.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.authRequired = Boolean(data?.authRequired);
+      throw err;
+    }
+    return data;
+  } catch (err) {
+    if (path.startsWith("/api/bootstrap") && err instanceof TypeError) {
+      state.staticDemoMode = true;
+      return demoApiFetch(path, options);
+    }
     throw err;
   }
-  return data;
 }
 
 function qParams(extra = {}) {

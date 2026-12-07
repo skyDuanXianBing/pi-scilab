@@ -6,8 +6,8 @@ visibility: private
 owner: chen
 tags: ["未公开Idea", "GRPO", "私密笔记"]
 related_papers: ["seed_neurips_2024_ring"]
-created_at: 2026-12-06T12:56:14.498Z
-updated_at: 2026-12-06T12:56:14.498Z
+created_at: 2026-12-07T01:53:19.229Z
+updated_at: 2026-12-07T01:53:19.229Z
 ---
 
 # 未公开 Idea 草稿（仅个人空间可见）
