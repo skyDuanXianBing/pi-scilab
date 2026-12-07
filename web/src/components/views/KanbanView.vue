@@ -54,10 +54,16 @@ function memberAvatar(id: string): string {
   return m?.avatar || (m?.name || id).slice(0, 1).toUpperCase();
 }
 
-/* ---------------- Drag & drop ---------------- */
+/* ---------------- Drag & drop ----------------
+ * The whole board is one drop zone. The target column is resolved purely
+ * from the pointer's X position (nearest column), so dropping onto a
+ * column header, onto other cards, below the cards, or in the gap between
+ * columns all land where the user expects.
+ */
 
 const draggingId = ref<string | null>(null);
 const overStage = ref<KanbanStage | null>(null);
+const boardEl = ref<HTMLElement | null>(null);
 
 function onDragStart(task: KanbanTask, e: DragEvent) {
   draggingId.value = task.id;
@@ -70,18 +76,41 @@ function onDragEnd() {
   overStage.value = null;
 }
 
-function onDragLeave(stage: KanbanStage, e: DragEvent) {
-  const target = e.currentTarget as HTMLElement;
-  if (!target.contains(e.relatedTarget as Node | null) && overStage.value === stage) {
-    overStage.value = null;
-  }
+function stageAtX(clientX: number): KanbanStage | null {
+  const cols = boardEl.value?.querySelectorAll<HTMLElement>("[data-stage]");
+  if (!cols?.length) return null;
+  let best: KanbanStage | null = null;
+  let bestDist = Infinity;
+  cols.forEach((col) => {
+    const r = col.getBoundingClientRect();
+    const dist = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = col.dataset.stage as KanbanStage;
+    }
+  });
+  return best;
 }
 
-async function onDrop(stage: KanbanStage) {
+function onBoardDragOver(e: DragEvent) {
+  if (!draggingId.value) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+  const stage = stageAtX(e.clientX);
+  if (stage !== overStage.value) overStage.value = stage;
+}
+
+function onBoardDragLeave(e: DragEvent) {
+  const board = e.currentTarget as HTMLElement;
+  if (!board.contains(e.relatedTarget as Node | null)) overStage.value = null;
+}
+
+async function onBoardDrop(e: DragEvent) {
   const id = draggingId.value;
+  const stage = stageAtX(e.clientX) || overStage.value;
   onDragEnd();
   const task = workspace.kanbanTasks.find((t) => t.id === id);
-  if (!task || task.stage === stage) return;
+  if (!task || !stage || task.stage === stage) return;
   await patchTask(task, { stage });
 }
 
@@ -284,8 +313,22 @@ onUnmounted(() => window.removeEventListener("keydown", onGlobalKeydown));
     </div>
 
     <!-- Board -->
-    <div v-if="viewMode === 'board'" class="board">
-      <section v-for="stage in STAGES" :key="stage.id" class="column">
+    <div
+      v-if="viewMode === 'board'"
+      ref="boardEl"
+      class="board"
+      :class="{ 'is-dragging': draggingId }"
+      @dragover="onBoardDragOver"
+      @dragleave="onBoardDragLeave"
+      @drop.prevent="onBoardDrop"
+    >
+      <section
+        v-for="stage in STAGES"
+        :key="stage.id"
+        class="column"
+        :class="{ 'is-over': overStage === stage.id && draggingId }"
+        :data-stage="stage.id"
+      >
         <header class="column-head">
           <StageGlyph :index="stageIndex(stage.id)" />
           <span class="column-title">{{ stage.label }}</span>
@@ -295,13 +338,7 @@ onUnmounted(() => window.removeEventListener("keydown", onGlobalKeydown));
           </button>
         </header>
 
-        <div
-          class="column-body"
-          :class="{ 'is-over': overStage === stage.id && draggingId }"
-          @dragover.prevent="overStage = stage.id"
-          @dragleave="onDragLeave(stage.id, $event)"
-          @drop.prevent="onDrop(stage.id)"
-        >
+        <div class="column-body">
           <article
             v-for="task in tasksByStage[stage.id]"
             :key="task.id"
@@ -495,8 +532,10 @@ onUnmounted(() => window.removeEventListener("keydown", onGlobalKeydown));
 .board {
   display: grid;
   grid-template-columns: repeat(5, minmax(184px, 1fr));
-  gap: 16px;
-  align-items: start;
+  gap: 4px;
+  align-items: stretch;
+  min-height: calc(100vh - 200px);
+  margin: 0 -6px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -505,6 +544,18 @@ onUnmounted(() => window.removeEventListener("keydown", onGlobalKeydown));
   display: flex;
   flex-direction: column;
   min-width: 0;
+  padding: 4px 6px 6px;
+  border-radius: var(--radius-lg);
+  transition: background 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
+}
+
+.board.is-dragging .column {
+  cursor: grabbing;
+}
+
+.column.is-over {
+  background: rgba(24, 24, 27, 0.035);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
 }
 
 .column-head,
@@ -548,28 +599,24 @@ onUnmounted(() => window.removeEventListener("keydown", onGlobalKeydown));
   opacity: 1;
 }
 
+.board.is-dragging .column-add {
+  opacity: 0;
+}
+
 .column-add:hover {
   background: var(--bg-hover);
   color: var(--ink-primary);
 }
 
 .column-body {
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  min-height: 160px;
-  padding: 2px;
-  margin: -2px;
-  border-radius: var(--radius-md);
-  transition: background 160ms var(--ease-out);
 }
 
 .board::-webkit-scrollbar {
   display: none;
-}
-
-.column-body.is-over {
-  background: rgba(24, 24, 27, 0.035);
 }
 
 /* ---------- Card ---------- */
