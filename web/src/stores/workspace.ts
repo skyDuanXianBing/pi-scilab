@@ -42,6 +42,8 @@ export const workspace = reactive({
     "seed_iclr_2025_mamba"
   ] as string[],
   synthesisResult: null as SynthesisResult | null,
+  /** Set by 文献雷达 so 矩阵与综述 opens its generate panel on arrival. */
+  synthesisComposeRequested: false,
 
   authModalOpen: false,
   authModalAfterLogin: null as (() => void) | null,

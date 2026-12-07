@@ -57,6 +57,7 @@ function clearSelection() {
 }
 
 function goToMatrix() {
+  workspace.synthesisComposeRequested = true;
   workspace.activeRoute = "synthesis";
 }
 
