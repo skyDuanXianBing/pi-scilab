@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +14,43 @@ import { createSciLabApp } from "../src/server/daemon.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const PROJECT_ROOT = path.resolve(path.dirname(__filename), "..");
+
+function createSyntheticAcademicPdf(targetPath: string): void {
+  const pyCode = `
+import pymupdf, sys
+doc = pymupdf.open()
+page = doc.new_page(width=595, height=842)
+page.insert_text((50, 60), "RepoGraph-Agent: Dependency-Guided Multi-Agent Program Repair", fontsize=14)
+page.insert_text((50, 90), "Abstract", fontsize=12)
+page.insert_text((50, 110), "We evaluate RepoGraph-Agent on SWE-bench Verified and Defects4J benchmarks.", fontsize=10)
+page.insert_text((50, 126), "Our method achieves 52.4% Pass@1 Resolved% on SWE-bench Verified with 2.4x speedup.", fontsize=10)
+page.insert_text((50, 160), "4. Experiments", fontsize=12)
+page.insert_text((50, 182), "Table 1: Main Comparison on SWE-bench Verified and Defects4J", fontsize=10)
+
+# Draw a real bordered experimental table so PyMuPDF find_tables() extracts it cleanly
+x0, y0 = 50, 198
+col_w = [170, 130, 130]
+row_h = 24
+rows = [
+    ["Method", "SWE-bench Pass@1", "Defects4J F1"],
+    ["SWE-agent", "43.0%", "61.2%"],
+    ["AutoCodeRover", "46.2%", "63.5%"],
+    ["RepoGraph-Agent (Ours)", "52.4%", "68.1%"],
+]
+for r_idx, row in enumerate(rows):
+    y = y0 + r_idx * row_h
+    x = x0
+    for c_idx, cell in enumerate(row):
+        rect = pymupdf.Rect(x, y, x + col_w[c_idx], y + row_h)
+        page.draw_rect(rect, color=(0, 0, 0), width=0.8)
+        page.insert_text((x + 6, y + 16), cell, fontsize=9.5)
+        x += col_w[c_idx]
+
+doc.save(sys.argv[1])
+doc.close()
+`;
+  execFileSync("python3", ["-c", pyCode, targetPath], { timeout: 15000 });
+}
 
 async function main() {
   const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-scilab-e2e-"));
@@ -32,6 +70,8 @@ async function main() {
       "lit_related",
       "lit_subscribe_sync",
       "lit_synthesize_matrix",
+      "lit_parse_pdf",
+      "lit_import_zotero_bib",
       "kb_save",
       "kb_search",
       "kb_recommend_to_lab",
@@ -45,7 +85,7 @@ async function main() {
     const allCommands = piStatus.extensions.flatMap((e) => e.commands);
     assert.ok(allCommands.includes("mode"), "Missing /mode command");
     assert.ok(allCommands.includes("wecom-push"), "Missing /wecom-push command");
-    console.log("PASS 1: Pi 1.8 SDK loaded 4 extensions, 11 custom tools, 2 commands, and 4 skills with 0 errors.");
+    console.log("PASS 1: Pi 1.8 SDK loaded 4 extensions, 13 custom tools, 2 commands, and 4 skills with 0 errors.");
 
     // 2. Verify live OpenAlex (closed + open) & arXiv retrieval + CCF grading
     const liveSearch = await searchLiteratureCombined({
@@ -135,9 +175,14 @@ async function main() {
     try {
       const bootRes = await fetch(`${baseUrl}/api/bootstrap?memberId=chen&space=lab`);
       assert.equal(bootRes.status, 200);
-      const bootJson = (await bootRes.json()) as { counts: { papers: number }; piStatus: { extensions: unknown[] } };
+      const bootJson = (await bootRes.json()) as {
+        counts: { papers: number };
+        piStatus: { extensions: unknown[] };
+        pdfEngines: { pymupdf: { available: boolean }; recommended: string };
+      };
       assert.ok(bootJson.counts.papers >= 4);
       assert.ok(bootJson.piStatus.extensions.length >= 4);
+      assert.equal(bootJson.pdfEngines.pymupdf.available, true, "Expected PyMuPDF to be detected");
 
       const subRunRes = await fetch(`${baseUrl}/api/subscriptions/sub_ai4se_closed/run`, {
         method: "POST",
@@ -162,6 +207,127 @@ async function main() {
       assert.equal(helpJson.matchedMember.id, "lin", "Expected GRPO help request to match 林同学");
 
       console.log("PASS 5: HTTP REST Gateway, Subscription Sync, Teammate Skill Matching & WeCom Outbox verified.");
+
+      // 6. Verify Milestone 1: LLM Provider Settings + Closed-Access PDF Parsing + Zotero Import + Matrix Integration
+      const saveSettingsRes = await fetch(`${baseUrl}/api/settings/llm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "deepseek",
+          model: "deepseek-chat",
+          apiKey: "sk-test-secret-key-9999",
+          openalexApiKey: "oa-demo-key-4321",
+          pdfEngine: "pymupdf"
+        })
+      });
+      assert.equal(saveSettingsRes.status, 200);
+      const savedSettings = (await saveSettingsRes.json()) as {
+        llmConfig: { hasApiKey: boolean; apiKeyMasked: string; hasOpenalexKey: boolean; openalexKeyMasked: string };
+        piStatus: { activeLlmReady: boolean; configuredProvider: string };
+      };
+      assert.equal(savedSettings.llmConfig.hasApiKey, true);
+      assert.equal(savedSettings.llmConfig.apiKeyMasked, "sk-t***9999", "API key must be masked");
+      assert.equal(savedSettings.llmConfig.hasOpenalexKey, true);
+      assert.equal(savedSettings.llmConfig.openalexKeyMasked, "oa-d***4321");
+      assert.equal(savedSettings.piStatus.activeLlmReady, true);
+
+      // Clear test fake key so subagent runs cleanly in offline mode without hitting network with fake token
+      await fetch(`${baseUrl}/api/settings/llm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clearApiKey: true, clearOpenalexApiKey: true })
+      });
+
+      // Generate real PDF with bordered experimental table & upload via base64 endpoint
+      const samplePdfPath = path.join(tempDataDir, "repograph_tse_2025.pdf");
+      createSyntheticAcademicPdf(samplePdfPath);
+      const pdfBase64 = fs.readFileSync(samplePdfPath).toString("base64");
+
+      const parseRes = await fetch(`${baseUrl}/api/papers/parse-pdf`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileName: "repograph_tse_2025.pdf",
+          pdfBase64,
+          paperId: "seed_tse_2025_repograph",
+          memberId: "chen",
+          visibility: "lab_public"
+        })
+      });
+      assert.equal(parseRes.status, 200);
+      const parseJson = (await parseRes.json()) as {
+        parseEngine: string;
+        tableCount: number;
+        extractedResults: Array<{ dataset: string; metric: string; value: string }>;
+        kbEntry: { mdFilePath: string };
+      };
+      assert.equal(parseJson.parseEngine, "pymupdf");
+      assert.ok(parseJson.tableCount >= 1, "Expected PyMuPDF to extract >=1 experimental table");
+      assert.ok(
+        parseJson.extractedResults.some((r) => r.value.includes("52.4%")),
+        `Expected 52.4% in extractedResults, got ${JSON.stringify(parseJson.extractedResults)}`
+      );
+      assert.ok(fs.existsSync(parseJson.kbEntry.mdFilePath), "PDF full-text KB card was not created");
+
+      // Verify synthesis matrix now surfaces exact quantitative numbers from the parsed PDF
+      const synthRes = await fetch(`${baseUrl}/api/synthesis/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          paperIds: ["seed_tse_2025_repograph", "seed_tpami_2025_sparse"],
+          title: "Milestone 1 PDF定量矩阵验证",
+          focusTopic: "AI4SE Quantitative Matrix",
+          memberId: "chen",
+          publishToLab: true
+        })
+      });
+      assert.equal(synthRes.status, 200);
+      const synthJson = (await synthRes.json()) as {
+        matrix: Array<{ paperId: string; fulltextParsed: boolean; quantitativeHighlights: string[] }>;
+      };
+      const tseRow = synthJson.matrix.find((r) => r.paperId === "seed_tse_2025_repograph");
+      assert.ok(tseRow?.fulltextParsed, "Expected fulltextParsed=true on TSE matrix row");
+      assert.ok(
+        (tseRow?.quantitativeHighlights || []).some((h) => h.includes("52.4%")),
+        "Expected exact PDF metric 52.4% in synthesis matrix"
+      );
+
+      // Verify Zotero BibTeX batch import with local PDF attachment auto-parsing
+      const sampleBib = `
+@article{liu2025tpami_kv,
+  title = {Adaptive Hierarchical KV-Cache Compression for Long-Horizon Code Agents},
+  author = {Hao Liu and Ming Chen},
+  journal = {IEEE Transactions on Pattern Analysis and Machine Intelligence},
+  year = {2025},
+  doi = {10.1109/TPAMI.2025.998877},
+  abstract = {We study hierarchical KV-cache compression on LongBench and SWE-bench with 3.1x throughput speedup on RTX 3090.},
+  file = {Full Text PDF:${samplePdfPath}:application/pdf}
+}
+`;
+      const zotRes = await fetch(`${baseUrl}/api/papers/import-zotero`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bibContent: sampleBib,
+          memberId: "chen",
+          visibility: "lab_public",
+          parseAttachedPdfs: true
+        })
+      });
+      assert.equal(zotRes.status, 200);
+      const zotJson = (await zotRes.json()) as {
+        importedCount: number;
+        parsedPdfCount: number;
+        papers: Array<{ ccfTier: string; extractedResults?: unknown[] }>;
+      };
+      assert.equal(zotJson.importedCount, 1);
+      assert.equal(zotJson.parsedPdfCount, 1);
+      assert.equal(zotJson.papers[0].ccfTier, "CCF-A");
+      assert.ok((zotJson.papers[0].extractedResults || []).length > 0);
+
+      console.log(
+        `PASS 6: Milestone 1 verified (LLM/OpenAlex key masking, PyMuPDF table extraction=${parseJson.tableCount}, exact 52.4% metric in synthesis matrix, Zotero .bib + attached PDF auto-parse).`
+      );
     } finally {
       app.close();
     }
@@ -173,3 +339,4 @@ async function main() {
 }
 
 await main();
+

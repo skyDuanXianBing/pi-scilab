@@ -111,7 +111,23 @@ async function loadBootstrap() {
   sel.value = state.memberId;
 
   const pi = data.piStatus;
-  $("piStatusLabel").textContent = `Pi 1.8 在线 · ${pi.extensions.length} 扩展 / ${pi.skills.length} Skills`;
+  const llm = data.llmConfig;
+  const pdfEng = data.pdfEngines;
+  $("piStatusLabel").textContent = pi.activeLlmReady
+    ? `Pi 1.8 在线 · ${pi.configuredProvider}/${pi.configuredModel}`
+    : `Pi 1.8 就绪 (离线引擎) · ${pi.extensions.length} 扩展 / ${pi.skills.length} Skills`;
+
+  const settingsBtn = $("llmSettingsBtn");
+  if (settingsBtn && llm) {
+    settingsBtn.textContent = pi.activeLlmReady
+      ? `⚙️ ${llm.provider}/${llm.model.slice(0, 14)}`
+      : `⚙️ 配置模型 & PDF`;
+  }
+
+  const pdfBadge = $("pdfEngineBadge");
+  if (pdfBadge && pdfEng) {
+    pdfBadge.textContent = `引擎: ${pdfEng.recommended}`;
+  }
 
   $("badgeKanban").textContent = data.counts.kanbanTasks;
   $("badgePapers").textContent = data.counts.papers;
@@ -128,7 +144,7 @@ async function loadBootstrap() {
       : `🔒 当前处于 <strong>${esc(memberName)} 的个人空间（Personal）</strong>：未公开的草稿、精读与个人进度仅自己可见，可随时一键推荐至公共空间。`;
 
   $("spaceMetricsSummary").textContent =
-    `文献:${data.counts.papers}(闭源:${data.counts.closedPapers}) · 知识库:${data.counts.kbEntries} · 订阅:${data.counts.subscriptions}`;
+    `文献:${data.counts.papers}(闭源:${data.counts.closedPapers}/已解析PDF:${data.counts.parsedPdfPapers || 0}) · 知识库:${data.counts.kbEntries} · 订阅:${data.counts.subscriptions}`;
 
   $("kbProviderInfo").textContent = `当前存储引擎: ${data.kbProviderName}（已接口化，未来可无痛替换）`;
 }
@@ -229,14 +245,31 @@ async function loadPapers() {
 
 function renderPaperCardHtml(p, isLive = false) {
   const inTray = state.selectedPaperIds.has(p.id);
-  const accessBadge = p.isClosedAccess
-    ? `<span class="badge badge-closed">闭源期刊 · 元数据+摘要</span>`
-    : `<span class="badge badge-open">开源全文 OA</span>`;
+  const parsedFulltext = Boolean(p.fulltextKbId || (p.extractedResults && p.extractedResults.length > 0));
+  const accessBadge = parsedFulltext
+    ? `<span class="badge badge-open">📄 PDF全文已解析 (${esc(p.pdfParseEngine || "pymupdf")})</span>`
+    : p.isClosedAccess
+      ? `<span class="badge badge-closed">闭源期刊 · 元数据+摘要</span>`
+      : `<span class="badge badge-open">开源全文 OA</span>`;
   const ccfBadge = `<span class="badge badge-ccfa">${esc(p.ccfTier)}</span>`;
   const visBadge =
     p.visibility === "lab_public"
       ? `<span class="badge badge-public">🌐 组会推荐</span>`
       : `<span class="badge badge-private">🔒 个人空间</span>`;
+
+  const quantPreview =
+    p.extractedResults && p.extractedResults.length > 0
+      ? `<div class="paper-quant-box">
+          <strong>📊 PDF 实测数值 (${p.extractedResults.length} 项)：</strong>
+          ${p.extractedResults
+            .slice(0, 3)
+            .map(
+              (r) =>
+                `<div>• ${esc(r.dataset)} · ${esc(r.metric)} = <strong>${esc(r.value)}</strong> <span class="muted-small">(${esc(r.source)})</span></div>`
+            )
+            .join("")}
+         </div>`
+      : "";
 
   return `
     <article class="paper-card" data-paper-id="${esc(p.id)}">
@@ -247,6 +280,7 @@ function renderPaperCardHtml(p, isLive = false) {
       <div class="paper-title">${esc(p.title)}</div>
       <div class="paper-meta">${esc(p.year)} · ${esc(p.venue)} · 被引 ${p.citationCount}${p.codeUrl ? " · 含 GitHub 代码" : ""}</div>
       <p class="paper-abstract">${esc(p.abstract)}</p>
+      ${quantPreview}
       <div class="paper-tags-row">
         ${(p.methodTags || []).map((t) => `<span class="mini-tag">方法: ${esc(t)}</span>`).join("")}
         ${(p.datasets || []).map((d) => `<span class="mini-tag">数据集: ${esc(d)}</span>`).join("")}
@@ -261,6 +295,11 @@ function renderPaperCardHtml(p, isLive = false) {
                  ${inTray ? "✓ 已在整理篮" : "+ 加入深度整理"}
                </button>
                <button class="btn btn-secondary btn-sm" data-related-paper="${esc(p.id)}">关联脉络 (#2,#5)</button>
+               ${
+                 p.extractedResults && p.extractedResults.length > 0
+                   ? `<button class="btn btn-secondary btn-sm" data-view-quant="${esc(p.id)}">📊 实测表</button>`
+                   : ""
+               }
                ${
                  p.visibility === "private"
                    ? `<button class="btn btn-secondary btn-sm" data-recommend-paper="${esc(p.id)}">推荐到课题组</button>`
@@ -278,8 +317,27 @@ function renderSavedPapers() {
   $("savedPapersHeading").textContent =
     state.space === "lab" ? `课题组推荐文献广场 (${state.papers.length})` : `我的个人文献收藏 (${state.papers.length})`;
 
+  // Sync PDF attach paper dropdown
+  const attachSel = $("pdfAttachPaperSelect");
+  if (attachSel) {
+    const prev = attachSel.value;
+    attachSel.innerHTML =
+      `<option value="">自动创建新文献记录（或选择关联已有闭源论文）</option>` +
+      state.papers
+        .map(
+          (p) =>
+            `<option value="${esc(p.id)}">[${esc(p.ccfTier)}] ${esc(p.title.slice(0, 42))}${
+              p.title.length > 42 ? "..." : ""
+            }</option>`
+        )
+        .join("");
+    if (prev && state.papers.some((p) => p.id === prev)) {
+      attachSel.value = prev;
+    }
+  }
+
   if (state.papers.length === 0) {
-    container.innerHTML = `<p class="muted-small">当前空间暂无符合筛选条件的文献，请使用上方实时检索或切换筛选器。</p>`;
+    container.innerHTML = `<p class="muted-small">当前空间暂无符合筛选条件的文献，请使用上方实时检索或上传闭源 PDF。</p>`;
     return;
   }
   container.innerHTML = state.papers.map((p) => renderPaperCardHtml(p, false)).join("");
@@ -287,6 +345,31 @@ function renderSavedPapers() {
 }
 
 function bindSavedPaperActions(container) {
+  container.querySelectorAll("[data-view-quant]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = state.papers.find((x) => x.id === btn.dataset.viewQuant);
+      if (!p || !p.extractedResults?.length) return;
+      const rowsHtml = p.extractedResults
+        .map(
+          (r) =>
+            `<tr><td>${esc(r.dataset)}</td><td>${esc(r.metric)}</td><td><strong>${esc(r.value)}</strong></td><td>${esc(r.baseline)}</td><td>${esc(r.source)}</td></tr>`
+        )
+        .join("");
+      openModal(
+        `📊 PDF 实测数值矩阵：${p.title.slice(0, 48)}`,
+        `
+          <p class="muted-small" style="margin-bottom:10px;">解析引擎：<code>${esc(p.pdfParseEngine || "pymupdf")}</code> · 归档知识库 ID：<code>${esc(p.fulltextKbId || "-")}</code></p>
+          <div class="matrix-table-wrap">
+            <table class="matrix-table">
+              <thead><tr><th>数据集</th><th>指标</th><th>实测值</th><th>对比 Baseline</th><th>出处</th></tr></thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `
+      );
+    });
+  });
+
   container.querySelectorAll("[data-toggle-tray]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = btn.dataset.toggleTray;
@@ -496,6 +579,7 @@ function renderSynthesisResult(res) {
               <th>核心方法</th>
               <th>数据集</th>
               <th>指标</th>
+              <th>PDF 实测数值</th>
               <th>代码状态</th>
               <th>Baseline 定位</th>
             </tr>
@@ -508,10 +592,15 @@ function renderSynthesisResult(res) {
                 <td><strong>${esc(r.paperShort)}</strong></td>
                 <td>${r.year}</td>
                 <td>${esc(r.venue)}<br/><span class="badge badge-ccfa">${esc(r.ccfTier)}</span></td>
-                <td><span class="badge ${r.accessLabel.includes("闭源") ? "badge-closed" : "badge-open"}">${esc(r.accessLabel)}</span></td>
+                <td><span class="badge ${r.fulltextParsed ? "badge-open" : r.accessLabel.includes("闭源") ? "badge-closed" : "badge-open"}">${esc(r.accessLabel)}</span></td>
                 <td>${esc(r.methodTags.join(", "))}</td>
                 <td>${esc(r.datasets.join(", "))}</td>
                 <td>${esc(r.metrics.join(", "))}</td>
+                <td>${
+                  r.quantitativeHighlights && r.quantitativeHighlights.length > 0
+                    ? r.quantitativeHighlights.map((h) => `<div style="font-size:11.5px;color:#059669;">• ${esc(h)}</div>`).join("")
+                    : `<span class="muted-small">待上传PDF</span>`
+                }</td>
                 <td>${esc(r.codeStatus)}</td>
                 <td>${esc(r.baselineRole)}</td>
               </tr>
@@ -1050,6 +1139,265 @@ function initListeners() {
     showToast(`企业微信测试推送完成：${res.receipt.deliveryMode} (${res.receipt.status})`);
     await refreshAll();
   });
+
+  // Milestone 1: LLM Provider, OpenAlex Key & PDF Engine Settings Modal
+  $("llmSettingsBtn")?.addEventListener("click", openLlmSettingsModal);
+
+  // Milestone 1: Closed-Access PDF Upload & Full-Text Metric Extraction
+  $("pdfUploadForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fileInput = $("pdfFileInput");
+    const file = fileInput.files?.[0];
+    if (!file) {
+      showToast("请先选择一份 PDF 论文文件");
+      return;
+    }
+    const btn = $("pdfUploadBtn");
+    btn.disabled = true;
+    btn.textContent = "解析 PDF 表格与全文中...";
+    try {
+      const pdfBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("读取本地 PDF 文件失败"));
+        reader.readAsDataURL(file);
+      });
+      const res = await api("/api/papers/parse-pdf", {
+        method: "POST",
+        body: JSON.stringify({
+          fileName: file.name,
+          pdfBase64,
+          paperId: $("pdfAttachPaperSelect").value || undefined,
+          venue: $("pdfVenueInput").value.trim() || undefined,
+          memberId: state.memberId,
+          visibility: $("pdfVisSelect").value
+        })
+      });
+      state.selectedPaperIds.add(res.paper.id);
+      fileInput.value = "";
+      showToast(`PDF 全文解析成功 (${res.parseEngine})，抽取 ${res.extractedResults.length} 条定量指标！`);
+      openModal(
+        `📄 PDF 全文解析完成：${res.paper.title.slice(0, 46)}`,
+        `
+          <div class="sub-meta" style="margin-bottom:10px;">
+            解析引擎：<strong>${esc(res.parseEngine)}</strong> · 页数：${res.pageCount} · 识别表格：${res.tableCount} 张 · 抽取模式：<code>${esc(res.extractionMode)}</code>
+          </div>
+          <div class="kb-md-path" style="margin-bottom:12px;">已自动归档精读卡：${esc(res.kbEntry.mdFilePath)}</div>
+          <h4 style="margin-bottom:6px;">抽取出的精确实验指标 (${res.extractedResults.length} 项)</h4>
+          ${
+            res.extractedResults.length > 0
+              ? `<div class="matrix-table-wrap" style="margin-bottom:12px;">
+                   <table class="matrix-table">
+                     <thead><tr><th>数据集</th><th>指标</th><th>实测值</th><th>对比 Baseline</th><th>出处</th></tr></thead>
+                     <tbody>
+                       ${res.extractedResults
+                         .map(
+                           (r) =>
+                             `<tr><td>${esc(r.dataset)}</td><td>${esc(r.metric)}</td><td><strong>${esc(r.value)}</strong></td><td>${esc(r.baseline)}</td><td>${esc(r.source)}</td></tr>`
+                         )
+                         .join("")}
+                     </tbody>
+                   </table>
+                 </div>`
+              : `<p class="muted-small">未识别到标准数值表格，全文 Markdown 已存入知识库。</p>`
+          }
+          <h4 style="margin-bottom:6px;">Paper-Extractor 研判说明</h4>
+          <pre class="md-full-pre" style="max-height:200px;">${esc(res.takeawaysMd)}</pre>
+        `
+      );
+      await refreshAll();
+    } catch (err) {
+      showToast(`PDF 解析失败: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🚀 解析 PDF 并抽取矩阵";
+    }
+  });
+
+  // Milestone 1: Zotero BibTeX (.bib) Batch Import Modal
+  $("openZoteroModalBtn")?.addEventListener("click", () => {
+    openModal(
+      "📥 导入 Zotero / BetterBibTeX 文献库 (.bib)",
+      `
+        <form id="zoteroImportForm" class="stacked-form">
+          <p class="muted-small">在 Zotero 中右键文献集合 → 导出条目 → 选择 <strong>BibTeX / Better BibTeX</strong>，上传或粘贴 <code>.bib</code> 内容。若包含本机 <code>file = {...pdf}</code> 路径将自动触发全文解析！</p>
+          <input id="zotFileInput" class="input-text" type="file" accept=".bib,.txt" />
+          <textarea id="zotBibTextarea" class="input-textarea" rows="8" placeholder="@article{zhang2025sparse,\n  title={...},\n  author={...},\n  journal={IEEE Transactions on Software Engineering},\n  year={2025},\n  doi={10.1109/...}\n}" required></textarea>
+          <div class="form-row-2">
+            <select id="zotVisSelect" class="input-select">
+              <option value="private">🔒 存入个人文献库</option>
+              <option value="lab_public" selected>🌐 公开到课题组广场</option>
+            </select>
+            <label class="checkbox-inline">
+              <input id="zotAutoPdfChk" type="checkbox" checked />
+              <span>自动解析本机附带 PDF</span>
+            </label>
+          </div>
+          <button id="zotSubmitBtn" class="btn btn-primary" type="submit">导入并自动执行 CCF 分级</button>
+        </form>
+      `
+    );
+
+    $("zotFileInput").addEventListener("change", async (ev) => {
+      const f = ev.target.files?.[0];
+      if (!f) return;
+      $("zotBibTextarea").value = await f.text();
+    });
+
+    $("zoteroImportForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const btn = $("zotSubmitBtn");
+      btn.disabled = true;
+      btn.textContent = "正在解析 BibTeX 与评分入库...";
+      try {
+        const res = await api("/api/papers/import-zotero", {
+          method: "POST",
+          body: JSON.stringify({
+            bibContent: $("zotBibTextarea").value,
+            memberId: state.memberId,
+            visibility: $("zotVisSelect").value,
+            parseAttachedPdfs: $("zotAutoPdfChk").checked
+          })
+        });
+        for (const p of res.papers || []) state.selectedPaperIds.add(p.id);
+        closeModal();
+        showToast(`Zotero 导入完成：入库 ${res.importedCount} 篇（自动解析 PDF ${res.parsedPdfCount} 篇）`);
+        await refreshAll();
+      } catch (err) {
+        showToast(`Zotero 导入失败: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "导入并自动执行 CCF 分级";
+      }
+    });
+  });
+}
+
+async function openLlmSettingsModal() {
+  openModal("⚙️ 大模型 Provider、OpenAlex 与 PDF 引擎设置", `<p class="muted-small">加载当前配置中...</p>`);
+  try {
+    const data = await api("/api/settings/llm?refresh=1");
+    const cfg = data.llmConfig;
+    const eng = data.pdfEngines;
+    const presetMap = Object.fromEntries(cfg.presets.map((p) => [p.id, p]));
+
+    openModal(
+      "⚙️ 大模型 Provider、OpenAlex 与 PDF 引擎设置 (Milestone 1)",
+      `
+        <form id="llmSettingsForm" class="stacked-form">
+          <label class="field-label">1. 选择 LLM Provider（直接注入 Pi 1.8 ModelRuntime）</label>
+          <select id="llmProviderSel" class="input-select">
+            ${cfg.presets
+              .map(
+                (p) =>
+                  `<option value="${esc(p.id)}" ${p.id === cfg.provider ? "selected" : ""}>${esc(p.label)}</option>`
+              )
+              .join("")}
+          </select>
+          <div id="llmPresetNote" class="muted-small">${esc(presetMap[cfg.provider]?.notes || "")}</div>
+
+          <div class="settings-grid">
+            <div>
+              <label class="field-label">Model ID</label>
+              <input id="llmModelInput" class="input-text" type="text" value="${esc(cfg.model)}" required />
+            </div>
+            <div>
+              <label class="field-label">Base URL</label>
+              <input id="llmBaseUrlInput" class="input-text" type="text" value="${esc(cfg.baseUrl)}" required />
+            </div>
+          </div>
+
+          <div class="settings-grid">
+            <div>
+              <label class="field-label">Provider API Key ${cfg.hasApiKey ? `（已配置: ${esc(cfg.apiKeyMasked || "无需Key")}）` : "（未配置）"}</label>
+              <input id="llmApiKeyInput" class="input-text" type="password" placeholder="${cfg.hasApiKey ? "留空保持现有 Key 不变" : "粘贴你的 API Key"}" />
+            </div>
+            <div>
+              <label class="field-label">OPENALEX_API_KEY ${cfg.hasOpenalexKey ? `（已配置: ${esc(cfg.openalexKeyMasked)}）` : "（可选，防429限流）"}</label>
+              <input id="openalexKeyInput" class="input-text" type="password" placeholder="${cfg.hasOpenalexKey ? "留空保持现有 Key 不变" : "免费申请 OpenAlex Key"}" />
+            </div>
+          </div>
+
+          <label class="field-label">2. 闭源 PDF 解析引擎偏好（当前环境推荐: <code>${esc(eng.recommended)}</code>）</label>
+          <select id="pdfEngineSel" class="input-select">
+            <option value="auto" ${cfg.pdfEngine === "auto" ? "selected" : ""}>auto (优先 MinerU → PyMuPDF → pypdf)</option>
+            <option value="mineru" ${cfg.pdfEngine === "mineru" ? "selected" : ""}>MinerU (学术双栏/公式最佳)</option>
+            <option value="pymupdf" ${cfg.pdfEngine === "pymupdf" ? "selected" : ""}>PyMuPDF (高速表格与全文解析)</option>
+            <option value="pypdf" ${cfg.pdfEngine === "pypdf" ? "selected" : ""}>pypdf (轻量纯 Python)</option>
+            <option value="builtin" ${cfg.pdfEngine === "builtin" ? "selected" : ""}>builtin (零依赖兜底)</option>
+          </select>
+          <div class="engine-chip-row">
+            <span class="badge ${eng.mineru.available ? "badge-open" : "badge-closed"}">MinerU: ${eng.mineru.available ? "已安装" : "未安装"}</span>
+            <span class="badge ${eng.pymupdf.available ? "badge-open" : "badge-closed"}">PyMuPDF: ${eng.pymupdf.available ? esc(eng.pymupdf.version || "已安装") : "未安装"}</span>
+            <span class="badge ${eng.pypdf.available ? "badge-open" : "badge-closed"}">pypdf: ${eng.pypdf.available ? "已安装" : "未安装"}</span>
+            <span class="badge badge-info">Python ${esc(eng.pythonVersion)}</span>
+          </div>
+
+          <div class="btn-row" style="margin-top:6px;">
+            <button id="saveLlmBtn" class="btn btn-primary" type="submit">💾 保存配置并热重载 Pi 内核</button>
+            <button id="testLlmBtn" class="btn btn-secondary" type="button">⚡ 测试大模型连通性</button>
+          </div>
+          <div id="llmTestStatus" class="muted-small"></div>
+
+          <details style="margin-top:8px;">
+            <summary class="muted-small" style="cursor:pointer;">📋 展开服务端环境变量向导 (.env 模板)</summary>
+            <pre class="md-full-pre" style="margin-top:6px;max-height:180px;">${esc(cfg.envWizardSnippet)}</pre>
+          </details>
+        </form>
+      `
+    );
+
+    $("llmProviderSel").addEventListener("change", (ev) => {
+      const p = presetMap[ev.target.value];
+      if (!p) return;
+      $("llmModelInput").value = p.defaultModel;
+      $("llmBaseUrlInput").value = p.defaultBaseUrl;
+      $("llmPresetNote").textContent = `${p.notes} | 推荐模型: ${p.suggestedModels.join(", ")}`;
+    });
+
+    $("llmSettingsForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const btn = $("saveLlmBtn");
+      btn.disabled = true;
+      btn.textContent = "保存并重载 Pi ModelRuntime...";
+      try {
+        await api("/api/settings/llm", {
+          method: "POST",
+          body: JSON.stringify({
+            provider: $("llmProviderSel").value,
+            model: $("llmModelInput").value.trim(),
+            baseUrl: $("llmBaseUrlInput").value.trim(),
+            apiKey: $("llmApiKeyInput").value.trim() || undefined,
+            openalexApiKey: $("openalexKeyInput").value.trim() || undefined,
+            pdfEngine: $("pdfEngineSel").value
+          })
+        });
+        showToast("模型与 PDF 引擎配置已保存并生效");
+        await refreshAll();
+        closeModal();
+      } catch (err) {
+        showToast(`保存失败: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "💾 保存配置并热重载 Pi 内核";
+      }
+    });
+
+    $("testLlmBtn").addEventListener("click", async () => {
+      const statusEl = $("llmTestStatus");
+      statusEl.textContent = "正在通过 Pi 1.8 AgentSession 发送连通性探针...";
+      try {
+        const res = await api("/api/settings/llm/test", { method: "POST", body: JSON.stringify({}) });
+        statusEl.textContent = res.ok
+          ? `✅ 连通成功！[${res.provider}/${res.model}] 耗时 ${res.latencyMs}ms · 回复：${res.replyPreview}`
+          : `⚠️ 连通未通过：[${res.provider}/${res.model}] ${res.error}`;
+      } catch (err) {
+        statusEl.textContent = `❌ 检测异常：${err.message}`;
+      }
+    });
+  } catch (err) {
+    openModal("加载配置失败", `<p>${esc(err.message)}</p>`);
+  }
 }
 
 initListeners();

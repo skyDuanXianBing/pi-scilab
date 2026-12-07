@@ -7,7 +7,18 @@ import { matchBestTeammate, SciLabStore } from "../../src/core/sqlite-md-kb.ts";
 import { WeComAdapter } from "../../src/integrations/wecom.ts";
 
 const MODE_TOOLSETS: Record<"lit" | "idea" | "exp" | "paper", string[]> = {
-  lit: ["read", "lit_search", "lit_related", "lit_subscribe_sync", "lit_synthesize_matrix", "kb_save", "kb_search", "wecom_push_digest"],
+  lit: [
+    "read",
+    "lit_search",
+    "lit_related",
+    "lit_subscribe_sync",
+    "lit_synthesize_matrix",
+    "lit_parse_pdf",
+    "lit_import_zotero_bib",
+    "kb_save",
+    "kb_search",
+    "wecom_push_digest"
+  ],
   idea: ["read", "lit_search", "lit_related", "kb_search", "kb_save", "spawn_research_subagent", "kanban_move_or_create"],
   exp: ["read", "bash", "edit", "write", "kb_save", "kb_search", "kanban_move_or_create", "team_ask_help"],
   paper: ["read", "write", "edit", "kb_search", "kb_save", "spawn_research_subagent", "kanban_move_or_create"]

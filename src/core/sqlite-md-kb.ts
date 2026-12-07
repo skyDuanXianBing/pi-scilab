@@ -10,7 +10,7 @@ import type {
   SearchKBQuery,
   SpaceVisibility
 } from "./kb-interface.ts";
-import type { PaperRecord } from "./lit-provider.ts";
+import type { ExtractedMetricRow, PaperRecord } from "./lit-provider.ts";
 import type { ValueBreakdown, VenueTier } from "./venue-ranking.ts";
 
 export interface LabMember {
@@ -243,6 +243,22 @@ export class SciLabStore implements IKnowledgeBaseProvider {
         value TEXT NOT NULL
       );
     `);
+
+    // Idempotent schema migrations for Milestone 1 (PDF full-text & quantitative metrics)
+    const paperCols = (
+      this.db.prepare("PRAGMA table_info(papers)").all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    const migrations: Array<[string, string]> = [
+      ["fulltext_kb_id", "ALTER TABLE papers ADD COLUMN fulltext_kb_id TEXT"],
+      ["pdf_local_path", "ALTER TABLE papers ADD COLUMN pdf_local_path TEXT"],
+      ["pdf_parse_engine", "ALTER TABLE papers ADD COLUMN pdf_parse_engine TEXT"],
+      ["extracted_results_json", "ALTER TABLE papers ADD COLUMN extracted_results_json TEXT DEFAULT '[]'"]
+    ];
+    for (const [col, sql] of migrations) {
+      if (!paperCols.includes(col)) {
+        this.db.exec(sql);
+      }
+    }
   }
 
   public close(): void {
@@ -324,8 +340,9 @@ export class SciLabStore implements IKnowledgeBaseProvider {
           is_closed_access, pdf_url, code_url, citation_count, value_score,
           value_breakdown_json, abstract, method_tags_json, datasets_json,
           metrics_json, referenced_ids_json, related_ids_json, source_provider,
-          visibility, owner_id, recommended_by, recommend_reason, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          visibility, owner_id, recommended_by, recommend_reason,
+          fulltext_kb_id, pdf_local_path, pdf_parse_engine, extracted_results_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           citation_count = excluded.citation_count,
           value_score = excluded.value_score,
@@ -335,7 +352,14 @@ export class SciLabStore implements IKnowledgeBaseProvider {
           metrics_json = excluded.metrics_json,
           visibility = CASE WHEN papers.visibility = 'lab_public' THEN 'lab_public' ELSE excluded.visibility END,
           recommended_by = COALESCE(excluded.recommended_by, papers.recommended_by),
-          recommend_reason = COALESCE(excluded.recommend_reason, papers.recommend_reason)`
+          recommend_reason = COALESCE(excluded.recommend_reason, papers.recommend_reason),
+          fulltext_kb_id = COALESCE(excluded.fulltext_kb_id, papers.fulltext_kb_id),
+          pdf_local_path = COALESCE(excluded.pdf_local_path, papers.pdf_local_path),
+          pdf_parse_engine = COALESCE(excluded.pdf_parse_engine, papers.pdf_parse_engine),
+          extracted_results_json = CASE
+            WHEN excluded.extracted_results_json != '[]' THEN excluded.extracted_results_json
+            ELSE COALESCE(papers.extracted_results_json, '[]')
+          END`
       )
       .run(
         paper.id,
@@ -363,12 +387,64 @@ export class SciLabStore implements IKnowledgeBaseProvider {
         paper.ownerId,
         paper.recommendedBy || null,
         paper.recommendReason || null,
+        paper.fulltextKbId || null,
+        paper.pdfLocalPath || null,
+        paper.pdfParseEngine || null,
+        JSON.stringify(paper.extractedResults || []),
         paper.createdAt
       );
     return this.getPaper(paper.id)!;
   }
 
+  public attachPdfExtraction(
+    paperId: string,
+    payload: {
+      fulltextKbId: string;
+      pdfLocalPath: string;
+      pdfParseEngine: string;
+      extractedResults: ExtractedMetricRow[];
+      datasets?: string[];
+      metrics?: string[];
+    }
+  ): PaperRecord | null {
+    const existing = this.getPaper(paperId);
+    if (!existing) return null;
+    const mergedDatasets = Array.from(
+      new Set([...existing.datasets, ...(payload.datasets || [])].filter(Boolean))
+    );
+    const mergedMetrics = Array.from(
+      new Set([...existing.metrics, ...(payload.metrics || [])].filter(Boolean))
+    );
+    this.db
+      .prepare(
+        `UPDATE papers
+         SET fulltext_kb_id = ?,
+             pdf_local_path = ?,
+             pdf_parse_engine = ?,
+             extracted_results_json = ?,
+             datasets_json = ?,
+             metrics_json = ?
+         WHERE id = ?`
+      )
+      .run(
+        payload.fulltextKbId,
+        payload.pdfLocalPath,
+        payload.pdfParseEngine,
+        JSON.stringify(payload.extractedResults),
+        JSON.stringify(mergedDatasets),
+        JSON.stringify(mergedMetrics),
+        paperId
+      );
+    return this.getPaper(paperId);
+  }
+
   private mapPaperRow(r: Record<string, unknown>): PaperRecord {
+    let extractedResults: ExtractedMetricRow[] = [];
+    try {
+      extractedResults = JSON.parse(String(r.extracted_results_json || "[]")) as ExtractedMetricRow[];
+    } catch {
+      extractedResults = [];
+    }
     return {
       id: String(r.id),
       externalId: String(r.external_id),
@@ -395,6 +471,10 @@ export class SciLabStore implements IKnowledgeBaseProvider {
       ownerId: String(r.owner_id),
       recommendedBy: r.recommended_by ? String(r.recommended_by) : null,
       recommendReason: r.recommend_reason ? String(r.recommend_reason) : null,
+      fulltextKbId: r.fulltext_kb_id ? String(r.fulltext_kb_id) : null,
+      pdfLocalPath: r.pdf_local_path ? String(r.pdf_local_path) : null,
+      pdfParseEngine: r.pdf_parse_engine ? String(r.pdf_parse_engine) : null,
+      extractedResults,
       createdAt: String(r.created_at)
     };
   }

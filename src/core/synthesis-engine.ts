@@ -29,9 +29,11 @@ export interface MatrixRow {
   venue: string;
   ccfTier: string;
   accessLabel: string;
+  fulltextParsed: boolean;
   methodTags: string[];
   datasets: string[];
   metrics: string[];
+  quantitativeHighlights: string[];
   codeStatus: string;
   baselineRole: string;
   valueScore: number;
@@ -140,28 +142,41 @@ export async function generateDeepSynthesis(params: {
   const maxCitations = Math.max(...papers.map((p) => p.citationCount), 1);
   const matrix: MatrixRow[] = [...papers]
     .sort((a, b) => b.year - a.year || b.valueScore - a.valueScore)
-    .map((p) => ({
-      paperId: p.id,
-      paperShort: p.title.length > 52 ? `${p.title.slice(0, 49)}...` : p.title,
-      year: p.year,
-      venue: p.venue,
-      ccfTier: p.ccfTier,
-      accessLabel: p.isClosedAccess ? "闭源期刊(元数据)" : "开源全文",
-      methodTags: p.methodTags,
-      datasets: p.datasets.length > 0 ? p.datasets : ["需精读原文补充"],
-      metrics: p.metrics.length > 0 ? p.metrics : ["Acc / Loss"],
-      codeStatus: p.codeUrl ? `开源 (${p.codeUrl.replace("https://github.com/", "")})` : "未附代码链接",
-      baselineRole: inferBaselineRole(p, maxCitations),
-      valueScore: p.valueScore
-    }));
+    .map((p) => {
+      const fulltextParsed = Boolean(p.fulltextKbId || (p.extractedResults && p.extractedResults.length > 0));
+      const quantitativeHighlights = (p.extractedResults || [])
+        .slice(0, 3)
+        .map((r) => `${r.dataset} ${r.metric}: ${r.value}`);
+      return {
+        paperId: p.id,
+        paperShort: p.title.length > 52 ? `${p.title.slice(0, 49)}...` : p.title,
+        year: p.year,
+        venue: p.venue,
+        ccfTier: p.ccfTier,
+        accessLabel: fulltextParsed
+          ? `${p.isClosedAccess ? "闭源期刊" : "开源"}(PDF全文已解析)`
+          : p.isClosedAccess
+            ? "闭源期刊(元数据)"
+            : "开源全文",
+        fulltextParsed,
+        methodTags: p.methodTags,
+        datasets: p.datasets.length > 0 ? p.datasets : ["需精读原文补充"],
+        metrics: p.metrics.length > 0 ? p.metrics : ["Acc / Loss"],
+        quantitativeHighlights,
+        codeStatus: p.codeUrl ? `开源 (${p.codeUrl.replace("https://github.com/", "")})` : "未附代码链接",
+        baselineRole: inferBaselineRole(p, maxCitations),
+        valueScore: p.valueScore
+      };
+    });
 
   // 4. Identify Research Gaps & Next-Step Innovation Seeds (#8, #14, #15)
   const allDatasets = Array.from(new Set(papers.flatMap((p) => p.datasets)));
   const closedCount = papers.filter((p) => p.isClosedAccess).length;
+  const parsedPdfCount = matrix.filter((m) => m.fulltextParsed).length;
   const openCodeCount = papers.filter((p) => Boolean(p.codeUrl)).length;
 
   const gapsAndIdeas: string[] = [
-    `【复现与可信度 Gap】当前批次 ${papers.length} 篇文献中仅 ${openCodeCount} 篇直接附带开源代码仓库，${closedCount} 篇来自闭源期刊（需注意复现时超参/数据预处理对齐）。`,
+    `【复现与可信度 Gap】当前批次 ${papers.length} 篇文献中仅 ${openCodeCount} 篇直接附带开源代码仓库，${closedCount} 篇来自闭源期刊（已完成 PDF 全文定量解析 ${parsedPdfCount} 篇；其余建议上传本地/Zotero PDF 补全精确实验表）。`,
     `【评测基准统一性 Gap】文献涉及数据集包括 ${
       allDatasets.length > 0 ? allDatasets.join(" / ") : "多类垂直数据集"
     }，不同论文对划分版本和计算开销指标（Latency / FLOPs）汇报不一致，建议后续消融表固定统一预算。`,
@@ -175,11 +190,16 @@ export async function generateDeepSynthesis(params: {
   let engineMode: SynthesisResult["engineMode"] = "deterministic_engine";
   if (piBridge) {
     const promptPayload = [
-      `请针对研究主题「${focusTopic}」，基于以下 ${papers.length} 篇论文摘要，用中文提炼 3 条深入的技术演进洞察和 2 条具体可落地的创新方向（保持客观，不要编造数值）：`,
-      ...papers.map(
-        (p, idx) =>
-          `${idx + 1}. [${p.year}][${p.venue}/${p.ccfTier}] ${p.title}\n   方法标签: ${p.methodTags.join(", ")}\n   摘要: ${p.abstract.slice(0, 350)}`
-      )
+      `请针对研究主题「${focusTopic}」，基于以下 ${papers.length} 篇论文摘要及 PDF 抽取的精确实验指标，用中文提炼 3 条深入的技术演进洞察和 2 条具体可落地的创新方向（保持客观，不要编造数值）：`,
+      ...papers.map((p, idx) => {
+        const quant = (p.extractedResults || [])
+          .slice(0, 4)
+          .map((r) => `${r.dataset}/${r.metric}=${r.value} (vs ${r.baseline})`)
+          .join("; ");
+        return `${idx + 1}. [${p.year}][${p.venue}/${p.ccfTier}] ${p.title}\n   方法标签: ${p.methodTags.join(", ")}${
+          quant ? `\n   PDF实测数值: ${quant}` : ""
+        }\n   摘要: ${p.abstract.slice(0, 350)}`;
+      })
     ].join("\n\n");
     const subRes = await piBridge.runSubagentPrompt({
       role: "paper-extractor",
@@ -196,7 +216,7 @@ export async function generateDeepSynthesis(params: {
     `# ${title}`,
     "",
     `- **研究聚焦方向**：${focusTopic}`,
-    `- **纳入文献数**：${papers.length} 篇（其中闭源期刊 ${closedCount} 篇，附开源代码 ${openCodeCount} 篇）`,
+    `- **纳入文献数**：${papers.length} 篇（其中闭源期刊 ${closedCount} 篇，已解析 PDF 全文 ${parsedPdfCount} 篇，附开源代码 ${openCodeCount} 篇）`,
     `- **生成引擎**：${engineMode === "pi_sdk" ? "Pi 1.8 AgentSession 深度综合" : "SciLab 结构化综述引擎"}`,
     "",
     "## 一、方法流派分类（Method Taxonomy · #7）",
@@ -209,11 +229,15 @@ export async function generateDeepSynthesis(params: {
     "",
     "## 二、数据集 × 评估指标 × Baseline 对比矩阵（#10）",
     "",
-    "| 文献 | 年份 | 来源 / 评级 | 访问属性 | 核心方法 | 数据集 | 关键指标 | 代码状态 | Baseline 定位 |",
-    "| :--- | :---: | :--- | :---: | :--- | :--- | :--- | :--- | :--- |",
+    "| 文献 | 年份 | 来源 / 评级 | 访问属性 | 核心方法 | 数据集 | 关键指标 | PDF实测数值 | 代码状态 | Baseline 定位 |",
+    "| :--- | :---: | :--- | :---: | :--- | :--- | :--- | :--- | :--- | :--- |",
     ...matrix.map(
       (r) =>
-        `| ${r.paperShort.replace(/\|/g, "/")} | ${r.year} | ${r.venue} (${r.ccfTier}) | ${r.accessLabel} | ${r.methodTags.join(", ")} | ${r.datasets.join(", ")} | ${r.metrics.join(", ")} | ${r.codeStatus} | ${r.baselineRole} |`
+        `| ${r.paperShort.replace(/\|/g, "/")} | ${r.year} | ${r.venue} (${r.ccfTier}) | ${r.accessLabel} | ${r.methodTags.join(", ")} | ${r.datasets.join(", ")} | ${r.metrics.join(", ")} | ${
+          r.quantitativeHighlights.length > 0
+            ? r.quantitativeHighlights.join("；").replace(/\|/g, "/")
+            : "待上传PDF抽取"
+        } | ${r.codeStatus} | ${r.baselineRole} |`
     ),
     "",
     "## 三、学术进展演进时间线（#9）",

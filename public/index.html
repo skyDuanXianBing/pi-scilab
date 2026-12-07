@@ -44,6 +44,9 @@
           <span class="member-select-label">当前研究者</span>
           <select id="memberSelect" class="member-select"></select>
         </label>
+        <button id="llmSettingsBtn" class="btn btn-secondary btn-sm" type="button" title="配置 DeepSeek / OpenAI / Anthropic / 本地 Ollama、OpenAlex Key 与 PDF 解析引擎">
+          ⚙️ 模型与PDF设置
+        </button>
         <button id="synthesisTrayBtn" class="tray-pill-btn" type="button">
           🧬 整理篮 (<span id="trayCount">0</span>)
         </button>
@@ -133,6 +136,31 @@
           </div>
 
           <aside class="lit-sidebar">
+            <div class="side-card">
+              <div class="side-card-head">
+                <h3>📄 闭源 PDF 全文精读 & Zotero (#1, #10, #13)</h3>
+                <span id="pdfEngineBadge" class="badge badge-info">检测中</span>
+              </div>
+              <p class="muted-small">上传 IEEE/ACM/Elsevier 闭源 PDF，通过 MinerU/PyMuPDF 还原实验表格并由 paper-extractor 抽取精确数值写入对比矩阵。</p>
+              <form id="pdfUploadForm" class="stacked-form">
+                <input id="pdfFileInput" class="input-text" type="file" accept=".pdf,application/pdf" required />
+                <select id="pdfAttachPaperSelect" class="input-select">
+                  <option value="">自动创建新文献记录（或选择关联已有闭源论文）</option>
+                </select>
+                <div class="form-row-2">
+                  <input id="pdfVenueInput" class="input-text" type="text" placeholder="来源期刊 (可选，如 IEEE TPAMI)" />
+                  <select id="pdfVisSelect" class="input-select">
+                    <option value="private">🔒 存个人空间</option>
+                    <option value="lab_public" selected>🌐 公开课题组</option>
+                  </select>
+                </div>
+                <div class="btn-row">
+                  <button id="pdfUploadBtn" class="btn btn-primary btn-sm" type="submit">🚀 解析 PDF 并抽取矩阵</button>
+                  <button id="openZoteroModalBtn" class="btn btn-secondary btn-sm" type="button">📥 导入 Zotero .bib</button>
+                </div>
+              </form>
+            </div>
+
             <div class="side-card">
               <div class="side-card-head">
                 <h3>🔔 小方向定时订阅 (#6, #11)</h3>

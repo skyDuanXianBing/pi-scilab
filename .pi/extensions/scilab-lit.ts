@@ -1,9 +1,12 @@
+import fs from "node:fs";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { fetchRelatedPapers, searchLiteratureCombined } from "../../src/core/lit-provider.ts";
 import { SciLabStore } from "../../src/core/sqlite-md-kb.ts";
 import { generateDeepSynthesis } from "../../src/core/synthesis-engine.ts";
+import { PiSciLabBridge } from "../../src/core/pi-bridge.ts";
+import { importZoteroBib, parseAndIngestPdf } from "../../src/core/pdf-pipeline.ts";
 import { WeComAdapter } from "../../src/integrations/wecom.ts";
 
 function openStore(cwd: string): SciLabStore {
@@ -206,6 +209,103 @@ export default function (pi: ExtensionAPI) {
             }
           ],
           details: { kbEntryId: synth.kbEntry.id, paperCount: synth.paperCount }
+        };
+      } finally {
+        store.close();
+      }
+    }
+  });
+
+  pi.registerTool({
+    name: "lit_parse_pdf",
+    label: "Parse Closed-Access Paper PDF & Extract Metrics",
+    description:
+      "Parse a local academic PDF (IEEE/ACM/Elsevier or Zotero attachment) via MinerU/PyMuPDF into structured Markdown, extract exact Dataset-Metric-Baseline numbers using paper-extractor, and archive to KB (#1, #10, #13).",
+    promptSnippet: "Parse a local PDF paper to Markdown and extract exact experimental metrics",
+    parameters: Type.Object({
+      pdfPath: Type.String({ description: "Local file path to the PDF" }),
+      paperId: Type.Optional(Type.String({ description: "Optional existing paper ID to attach results to" })),
+      title: Type.Optional(Type.String({ description: "Optional paper title override" })),
+      venue: Type.Optional(Type.String({ description: "Optional venue/journal name" })),
+      ownerId: Type.Optional(Type.String({ description: "Member ID (default: chen)" })),
+      visibility: Type.Optional(Type.Union([Type.Literal("private"), Type.Literal("lab_public")]))
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const store = openStore(ctx.cwd);
+      try {
+        const bridge = new PiSciLabBridge(ctx.cwd, store);
+        const res = await parseAndIngestPdf({
+          projectRoot: ctx.cwd,
+          store,
+          piBridge: bridge,
+          pdfPath: params.pdfPath,
+          paperId: params.paperId,
+          title: params.title,
+          venue: params.venue,
+          ownerId: params.ownerId || "chen",
+          visibility: params.visibility || "private"
+        });
+        const metricSummary = res.extractedResults
+          .slice(0, 6)
+          .map((m) => `- ${m.dataset} | ${m.metric}: **${m.value}** (vs ${m.baseline}) [${m.source}]`)
+          .join("\n");
+        return {
+          content: [
+            {
+              type: "text",
+              text: `PDF 解析完成（引擎: ${res.parseEngine} | 页数: ${res.pageCount} | 表格: ${res.tableCount} | 抽取模式: ${res.extractionMode}）\n论文 ID: ${res.paper.id}\n知识库卡片: ${res.kbEntry.mdFilePath}\n\n抽取定量指标:\n${metricSummary || "(暂无显式表格数值)"}`
+            }
+          ],
+          details: {
+            paperId: res.paper.id,
+            kbEntryId: res.kbEntry.id,
+            engine: res.parseEngine,
+            metricsCount: res.extractedResults.length
+          }
+        };
+      } finally {
+        store.close();
+      }
+    }
+  });
+
+  pi.registerTool({
+    name: "lit_import_zotero_bib",
+    label: "Import Zotero BibTeX Library",
+    description:
+      "Import papers from a Zotero/BetterBibTeX .bib file or raw BibTeX text with automatic CCF tiering, value scoring, and optional local PDF attachment parsing (#1, #13).",
+    promptSnippet: "Import Zotero .bib entries and optionally parse local PDF attachments",
+    parameters: Type.Object({
+      bibPathOrContent: Type.String({ description: "Path to a local .bib file or raw BibTeX content" }),
+      ownerId: Type.Optional(Type.String({ description: "Member ID (default: chen)" })),
+      visibility: Type.Optional(Type.Union([Type.Literal("private"), Type.Literal("lab_public")])),
+      parseAttachedPdfs: Type.Optional(Type.Boolean({ description: "Auto-parse attached local PDFs if present" }))
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const store = openStore(ctx.cwd);
+      try {
+        const bibContent =
+          !params.bibPathOrContent.includes("@") && fs.existsSync(params.bibPathOrContent)
+            ? fs.readFileSync(params.bibPathOrContent, "utf8")
+            : params.bibPathOrContent;
+        const bridge = new PiSciLabBridge(ctx.cwd, store);
+        const res = await importZoteroBib({
+          projectRoot: ctx.cwd,
+          store,
+          piBridge: bridge,
+          bibContent,
+          ownerId: params.ownerId || "chen",
+          visibility: params.visibility || "private",
+          parseAttachedPdfs: params.parseAttachedPdfs ?? true
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Zotero 导入完成：共入库 ${res.importedCount} 篇文献（自动解析本地附带 PDF ${res.parsedPdfCount} 篇）。`
+            }
+          ],
+          details: { importedCount: res.importedCount, parsedPdfCount: res.parsedPdfCount }
         };
       } finally {
         store.close();

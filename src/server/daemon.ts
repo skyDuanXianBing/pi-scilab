@@ -12,6 +12,19 @@ import {
 } from "../core/lit-provider.ts";
 import { generateDeepSynthesis } from "../core/synthesis-engine.ts";
 import { PiSciLabBridge, type PiRuntimeStatus } from "../core/pi-bridge.ts";
+import {
+  getPublicLlmConfig,
+  saveLlmConfig,
+  syncRuntimeEnvFromStore,
+  type LlmProviderId
+} from "../core/llm-config.ts";
+import {
+  detectPdfEngines,
+  importZoteroBib,
+  parseAndIngestPdf,
+  saveUploadedPdfBuffer,
+  type PdfEngineDetection
+} from "../core/pdf-pipeline.ts";
 import { WeComAdapter } from "../integrations/wecom.ts";
 import type { KBCategory, SpaceVisibility } from "../core/kb-interface.ts";
 import { tierRankOrder, type VenueTier } from "../core/venue-ranking.ts";
@@ -34,10 +47,18 @@ function sendError(res: http.ServerResponse, status: number, message: string): v
   sendJson(res, status, { error: message });
 }
 
+const MAX_JSON_BODY_BYTES = 35 * 1024 * 1024; // 35MB to allow base64 PDF uploads up to ~25MB
+
 async function readJsonBody<T = Record<string, unknown>>(req: http.IncomingMessage): Promise<T> {
   const chunks: Buffer[] = [];
+  let total = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_JSON_BODY_BYTES) {
+      throw new Error("请求体过大（单文件请控制在 25MB 以内）");
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {} as T;
@@ -75,16 +96,25 @@ export async function createSciLabApp(options?: {
   const dataDir = options?.dataDir || path.join(root, "data");
   const store = new SciLabStore({ dataDir });
   await seedLabDatabaseIfEmpty(store);
+  syncRuntimeEnvFromStore(store);
 
   const wecom = new WeComAdapter(store);
-  const piBridge = new PiSciLabBridge(root);
+  const piBridge = new PiSciLabBridge(root, store);
   let cachedPiStatus: PiRuntimeStatus | null = null;
+  let cachedPdfEngines: PdfEngineDetection | null = null;
 
   async function getPiStatus(refresh = false): Promise<PiRuntimeStatus> {
     if (!cachedPiStatus || refresh) {
       cachedPiStatus = await piBridge.inspectRuntime();
     }
     return cachedPiStatus;
+  }
+
+  async function getPdfEngines(refresh = false): Promise<PdfEngineDetection> {
+    if (!cachedPdfEngines || refresh) {
+      cachedPdfEngines = await detectPdfEngines(root);
+    }
+    return cachedPdfEngines;
   }
 
   async function executeSubscription(subId: string, pushWecomOverride?: boolean) {
@@ -178,7 +208,10 @@ export async function createSciLabApp(options?: {
       if (req.method === "GET" && pathname === "/api/bootstrap") {
         const members = store.listMembers();
         const currentMember = store.getMember(memberId) || members[0];
-        const piStatus = await getPiStatus(urlObj.searchParams.get("refresh") === "1");
+        const refresh = urlObj.searchParams.get("refresh") === "1";
+        const piStatus = await getPiStatus(refresh);
+        const pdfEngines = await getPdfEngines(refresh);
+        const llmConfig = getPublicLlmConfig(store);
         const wecomStatus = await wecom.getStatus();
         const papers = store.listPapers({ space, memberId });
         const kbEntries = await store.searchEntries({ space, memberId });
@@ -193,10 +226,15 @@ export async function createSciLabApp(options?: {
           space,
           kbProviderName: store.providerName,
           piStatus,
+          llmConfig,
+          pdfEngines,
           wecomStatus,
           counts: {
             papers: papers.length,
             closedPapers: papers.filter((p) => p.isClosedAccess).length,
+            parsedPdfPapers: papers.filter(
+              (p) => Boolean(p.fulltextKbId || (p.extractedResults && p.extractedResults.length > 0))
+            ).length,
             kbEntries: kbEntries.length,
             subscriptions: subscriptions.length,
             kanbanTasks: kanbanTasks.length,
@@ -204,6 +242,113 @@ export async function createSciLabApp(options?: {
             wecomOutbox: wecomOutbox.length
           }
         });
+        return;
+      }
+
+      // 1b. Milestone 1: LLM Provider & OpenAlex / PDF Engine Settings
+      if (req.method === "GET" && pathname === "/api/settings/llm") {
+        const llmConfig = getPublicLlmConfig(store);
+        const pdfEngines = await getPdfEngines(urlObj.searchParams.get("refresh") === "1");
+        sendJson(res, 200, { llmConfig, pdfEngines });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/settings/llm") {
+        const body = await readJsonBody<{
+          provider?: LlmProviderId;
+          model?: string;
+          baseUrl?: string;
+          apiKey?: string;
+          clearApiKey?: boolean;
+          openalexApiKey?: string;
+          clearOpenalexApiKey?: boolean;
+          pdfEngine?: "auto" | "mineru" | "pymupdf" | "pypdf" | "builtin";
+        }>(req);
+        const llmConfig = saveLlmConfig(store, body);
+        const piStatus = await getPiStatus(true);
+        sendJson(res, 200, { llmConfig, piStatus });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/settings/llm/test") {
+        const result = await piBridge.testLlmConnection();
+        sendJson(res, 200, result);
+        return;
+      }
+
+      // 1c. Milestone 1: Closed-Access PDF Upload/Parse & Zotero BibTeX Import
+      if (req.method === "POST" && pathname === "/api/papers/parse-pdf") {
+        const body = await readJsonBody<{
+          fileName?: string;
+          pdfBase64?: string;
+          localPath?: string;
+          paperId?: string;
+          title?: string;
+          venue?: string;
+          year?: number;
+          memberId?: string;
+          visibility?: SpaceVisibility;
+          engine?: "auto" | "mineru" | "pymupdf" | "pypdf" | "builtin";
+        }>(req);
+
+        let pdfPath = "";
+        if (body.pdfBase64 && body.pdfBase64.trim()) {
+          const cleanBase64 = body.pdfBase64.replace(/^data:application\/pdf;base64,/i, "").trim();
+          const buf = Buffer.from(cleanBase64, "base64");
+          if (buf.length < 32) {
+            sendError(res, 400, "上传的 PDF 内容无效或过小");
+            return;
+          }
+          pdfPath = saveUploadedPdfBuffer(dataDir, body.fileName || "uploaded_paper.pdf", buf);
+        } else if (body.localPath && body.localPath.trim()) {
+          pdfPath = path.resolve(body.localPath.trim());
+        } else {
+          sendError(res, 400, "请上传 PDF 文件或提供实验室本机 PDF 路径");
+          return;
+        }
+
+        const owner = body.memberId || memberId;
+        const vis: SpaceVisibility = body.visibility || (space === "lab" ? "lab_public" : "private");
+        const result = await parseAndIngestPdf({
+          projectRoot: root,
+          store,
+          piBridge,
+          pdfPath,
+          paperId: body.paperId || undefined,
+          title: body.title,
+          venue: body.venue,
+          year: body.year,
+          ownerId: owner,
+          visibility: vis,
+          engine: body.engine
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/papers/import-zotero") {
+        const body = await readJsonBody<{
+          bibContent?: string;
+          memberId?: string;
+          visibility?: SpaceVisibility;
+          parseAttachedPdfs?: boolean;
+        }>(req);
+        if (!body.bibContent || !body.bibContent.trim()) {
+          sendError(res, 400, "请粘贴或上传 Zotero 导出的 .bib 内容");
+          return;
+        }
+        const owner = body.memberId || memberId;
+        const vis: SpaceVisibility = body.visibility || (space === "lab" ? "lab_public" : "private");
+        const result = await importZoteroBib({
+          projectRoot: root,
+          store,
+          piBridge,
+          bibContent: body.bibContent,
+          ownerId: owner,
+          visibility: vis,
+          parseAttachedPdfs: body.parseAttachedPdfs ?? true
+        });
+        sendJson(res, 200, result);
         return;
       }
 

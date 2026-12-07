@@ -1,5 +1,13 @@
 import { classifyVenue, evaluatePaperValue, type ValueBreakdown, type VenueTier } from "./venue-ranking.ts";
 
+export interface ExtractedMetricRow {
+  dataset: string;
+  metric: string;
+  value: string;
+  baseline: string;
+  source: string;
+}
+
 export interface PaperRecord {
   id: string;
   externalId: string;
@@ -21,11 +29,15 @@ export interface PaperRecord {
   metrics: string[];
   referencedIds: string[];
   relatedIds: string[];
-  sourceProvider: "openalex" | "crossref" | "arxiv" | "seed";
+  sourceProvider: "openalex" | "crossref" | "arxiv" | "seed" | "zotero" | "pdf_upload";
   visibility: "private" | "lab_public";
   ownerId: string;
   recommendedBy?: string | null;
   recommendReason?: string | null;
+  fulltextKbId?: string | null;
+  pdfLocalPath?: string | null;
+  pdfParseEngine?: string | null;
+  extractedResults?: ExtractedMetricRow[];
   createdAt: string;
 }
 
