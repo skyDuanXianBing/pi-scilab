@@ -1,103 +1,96 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
+  ArrowRight,
   Bell,
   BookMarked,
   Check,
-  Code2,
   ExternalLink,
   FileUp,
-  GitBranch,
+  Lock,
   Plus,
-  RefreshCw,
   Search,
-  Share2
+  X
 } from "lucide-vue-next";
 import SlideDrawer from "../SlideDrawer.vue";
 import { apiFetch } from "../../services/api";
-import {
-  notify,
-  refreshWorkspace,
-  toggleTrayPaper,
-  workspace
-} from "../../stores/workspace";
+import { notify, refreshWorkspace, toggleTrayPaper, workspace } from "../../stores/workspace";
 import type { PaperRecord, RelatedPaperItem, VisibilityType } from "../../types/scilab";
+import { humanCron, shortTier, shortVenue } from "../../utils/format";
 
-const filterMode = ref<"all" | "closed" | "CCF-A" | "code" | "parsed">("all");
-const searchInput = ref("autonomous software engineering agent");
-const includeClosed = ref(true);
-const searching = ref(false);
-const liveResults = ref<PaperRecord[]>([]);
-const liveSourceSummary = ref("");
+type Filter = "all" | "closed" | "parsed";
 
-// Drawers
-const pdfDrawerOpen = ref(false);
-const zoteroDrawerOpen = ref(false);
-const subDrawerOpen = ref(false);
-const inspectorPaper = ref<PaperRecord | null>(null);
-const relatedList = ref<RelatedPaperItem[]>([]);
-const loadingRelated = ref(false);
+const FILTERS: Array<{ id: Filter; label: string }> = [
+  { id: "all", label: "全部" },
+  { id: "closed", label: "闭源" },
+  { id: "parsed", label: "已解析" }
+];
 
-// PDF Form
-const pdfFile = ref<File | null>(null);
-const pdfAttachId = ref("");
-const pdfVenue = ref("");
-const pdfVis = ref<VisibilityType>("lab_public");
-const pdfParsing = ref(false);
+/* ---------------- Library list ---------------- */
 
-// Zotero Form
-const bibText = ref("");
-const bibVis = ref<VisibilityType>("lab_public");
-const bibAutoPdf = ref(true);
-const bibImporting = ref(false);
+const filter = ref<Filter>("all");
+const query = ref("");
 
-// Subscription Form
-const subName = ref("");
-const subQuery = ref("");
-const subTier = ref("CCF-A");
-const subCron = ref("0 9 * * 1,4");
-const subClosed = ref(true);
-const subWecom = ref(true);
-const runningSubId = ref<string | null>(null);
-
-const filteredPapers = computed(() => {
-  return workspace.papers.filter((p) => {
-    if (filterMode.value === "closed") return p.isClosedAccess;
-    if (filterMode.value === "CCF-A") return p.ccfTier === "CCF-A";
-    if (filterMode.value === "code") return Boolean(p.codeUrl);
-    if (filterMode.value === "parsed") return Boolean(p.extractedResults && p.extractedResults.length > 0);
-    return true;
-  });
+const libraryPapers = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  return workspace.papers
+    .filter((p) => {
+      if (filter.value === "closed" && !p.isClosedAccess) return false;
+      if (filter.value === "parsed" && !p.extractedResults?.length) return false;
+      if (!q) return true;
+      const hay = [p.title, p.venue, ...(p.methodTags || []), ...(p.datasets || [])].join(" ").toLowerCase();
+      return hay.includes(q);
+    })
+    .sort((a, b) => b.valueScore - a.valueScore);
 });
 
-function isInTray(id: string): boolean {
+function isSelected(id: string): boolean {
   return workspace.selectedPaperIds.includes(id);
 }
 
+const selectedCount = computed(
+  () => workspace.selectedPaperIds.filter((id) => workspace.papers.some((p) => p.id === id)).length
+);
+
+function clearSelection() {
+  workspace.selectedPaperIds.splice(0, workspace.selectedPaperIds.length);
+}
+
+function goToMatrix() {
+  workspace.activeRoute = "synthesis";
+}
+
+/* ---------------- Online search ---------------- */
+
+const searching = ref(false);
+const liveResults = ref<PaperRecord[]>([]);
+
 async function runLiveSearch() {
-  if (!searchInput.value.trim()) return;
+  const q = query.value.trim();
+  if (!q || searching.value) return;
   searching.value = true;
   try {
-    const res = await apiFetch<{
-      papers: PaperRecord[];
-      sources: { openalexCount: number; crossrefCount: number; arxivCount: number };
-    }>("/api/papers/search-live", {
+    const res = await apiFetch<{ papers: PaperRecord[] }>("/api/papers/search-live", {
       method: "POST",
       body: JSON.stringify({
-        query: searchInput.value.trim(),
-        includeClosedJournals: includeClosed.value,
+        query: q,
+        includeClosedJournals: true,
         includeArxiv: true,
-        limit: 6,
+        limit: 8,
         memberId: workspace.memberId
       })
     });
     liveResults.value = res.papers;
-    liveSourceSummary.value = `命中 ${res.papers.length} 篇（OpenAlex ${res.sources.openalexCount} · Crossref ${res.sources.crossrefCount} · arXiv ${res.sources.arxivCount}）`;
+    if (!res.papers.length) notify("没有找到相关论文");
   } catch (err) {
-    notify(err instanceof Error ? err.message : "实时检索失败");
+    notify(err instanceof Error ? err.message : "检索失败");
   } finally {
     searching.value = false;
   }
+}
+
+function isSaved(id: string): boolean {
+  return workspace.papers.some((p) => p.id === id);
 }
 
 async function saveLivePaper(paper: PaperRecord, visibility: VisibilityType) {
@@ -108,11 +101,11 @@ async function saveLivePaper(paper: PaperRecord, visibility: VisibilityType) {
         paper,
         memberId: workspace.memberId,
         visibility,
-        reason: visibility === "lab_public" ? "实时检索精选推荐至课题组库" : undefined
+        reason: visibility === "lab_public" ? "检索时推荐至课题组" : undefined
       })
     });
-    if (!isInTray(paper.id)) toggleTrayPaper(paper.id);
-    notify(visibility === "lab_public" ? "已存入并推荐至课题组广场" : "已存入个人私密文献库");
+    if (!isSelected(paper.id)) toggleTrayPaper(paper.id);
+    notify(visibility === "lab_public" ? "已推荐到课题组" : "已存入我的文献");
     await refreshWorkspace();
   } catch (err) {
     notify(err instanceof Error ? err.message : "保存失败");
@@ -129,83 +122,146 @@ async function recommendPaper(paper: PaperRecord) {
         pushWecom: true
       })
     });
-    notify("已推荐到课题组广场并同步企微");
+    notify("已推荐到课题组");
     await refreshWorkspace();
+    const fresh = workspace.papers.find((p) => p.id === paper.id);
+    if (fresh && inspector.value?.id === paper.id) inspector.value = fresh;
   } catch (err) {
     notify(err instanceof Error ? err.message : "推荐失败");
   }
 }
 
-async function openInspector(paper: PaperRecord) {
-  inspectorPaper.value = paper;
-  relatedList.value = [];
+/* ---------------- Paper detail ---------------- */
+
+const inspector = ref<PaperRecord | null>(null);
+const related = ref<RelatedPaperItem[]>([]);
+const loadingRelated = ref(false);
+
+const inspectorSaved = computed(() => (inspector.value ? isSaved(inspector.value.id) : false));
+
+async function openPaper(paper: PaperRecord) {
+  inspector.value = paper;
+  related.value = [];
+  if (!isSaved(paper.id)) return;
   loadingRelated.value = true;
   try {
     const res = await apiFetch<{ related: RelatedPaperItem[] }>(
       `/api/papers/${encodeURIComponent(paper.id)}/related`
     );
-    relatedList.value = res.related;
+    if (inspector.value?.id === paper.id) related.value = res.related;
   } catch {
-    relatedList.value = [];
+    related.value = [];
   } finally {
     loadingRelated.value = false;
   }
 }
 
+function authorsLine(p: PaperRecord): string {
+  const a = p.authors || [];
+  if (!a.length) return "";
+  return a.length > 3 ? `${a.slice(0, 3).join(", ")} 等` : a.join(", ");
+}
+
+/* ---------------- Add menu ---------------- */
+
+const addMenuOpen = ref(false);
+
+function onDocClick(e: MouseEvent) {
+  if (!(e.target as HTMLElement).closest(".add-menu-wrap")) addMenuOpen.value = false;
+}
+function onDocKey(e: KeyboardEvent) {
+  if (e.key === "Escape") addMenuOpen.value = false;
+}
+onMounted(() => {
+  document.addEventListener("click", onDocClick);
+  document.addEventListener("keydown", onDocKey);
+});
+onUnmounted(() => {
+  document.removeEventListener("click", onDocClick);
+  document.removeEventListener("keydown", onDocKey);
+});
+
+/* ---------------- PDF upload ---------------- */
+
+const pdfDrawerOpen = ref(false);
+const pdfFile = ref<File | null>(null);
+const pdfAttachId = ref("");
+const pdfVenue = ref("");
+const pdfVis = ref<VisibilityType>("lab_public");
+const pdfParsing = ref(false);
+
+function openPdf(attachId = "") {
+  addMenuOpen.value = false;
+  pdfAttachId.value = attachId;
+  pdfFile.value = null;
+  pdfVenue.value = "";
+  pdfVis.value = workspace.space === "personal" ? "private" : "lab_public";
+  pdfDrawerOpen.value = true;
+}
+
 function onPdfFileChange(e: Event) {
-  const input = e.target as HTMLInputElement;
-  pdfFile.value = input.files?.[0] || null;
+  pdfFile.value = (e.target as HTMLInputElement).files?.[0] || null;
 }
 
 async function submitPdfUpload() {
-  if (!pdfFile.value) {
-    notify("请先选择 PDF 文件");
-    return;
-  }
+  if (!pdfFile.value || pdfParsing.value) return;
   pdfParsing.value = true;
   try {
+    const file = pdfFile.value;
     const pdfBase64 = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ""));
       reader.onerror = () => reject(new Error("读取 PDF 失败"));
-      reader.readAsDataURL(pdfFile.value!);
+      reader.readAsDataURL(file);
     });
-    const res = await apiFetch<{
-      paper: PaperRecord;
-      parseEngine: string;
-      extractedResults: PaperRecord["extractedResults"];
-    }>("/api/papers/parse-pdf", {
-      method: "POST",
-      body: JSON.stringify({
-        fileName: pdfFile.value.name,
-        pdfBase64,
-        paperId: pdfAttachId.value || undefined,
-        venue: pdfVenue.value.trim() || undefined,
-        memberId: workspace.memberId,
-        visibility: pdfVis.value
-      })
-    });
-    if (!isInTray(res.paper.id)) toggleTrayPaper(res.paper.id);
+    const res = await apiFetch<{ paper: PaperRecord; extractedResults: PaperRecord["extractedResults"] }>(
+      "/api/papers/parse-pdf",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          fileName: file.name,
+          pdfBase64,
+          paperId: pdfAttachId.value || undefined,
+          venue: pdfVenue.value.trim() || undefined,
+          memberId: workspace.memberId,
+          visibility: pdfVis.value
+        })
+      }
+    );
+    if (!isSelected(res.paper.id)) toggleTrayPaper(res.paper.id);
     pdfDrawerOpen.value = false;
-    pdfFile.value = null;
-    notify(`PDF 解析完成 (${res.parseEngine})，抽取 ${res.extractedResults?.length || 0} 项定量指标`);
+    notify(`解析完成，抽取 ${res.extractedResults?.length || 0} 项数值`);
     await refreshWorkspace();
-    void openInspector(res.paper);
+    void openPaper(workspace.papers.find((p) => p.id === res.paper.id) || res.paper);
   } catch (err) {
-    notify(err instanceof Error ? err.message : "PDF 解析失败");
+    notify(err instanceof Error ? err.message : "解析失败");
   } finally {
     pdfParsing.value = false;
   }
 }
 
+/* ---------------- Zotero import ---------------- */
+
+const zoteroDrawerOpen = ref(false);
+const bibText = ref("");
+const bibVis = ref<VisibilityType>("lab_public");
+const bibAutoPdf = ref(true);
+const bibImporting = ref(false);
+
+function openZotero() {
+  addMenuOpen.value = false;
+  bibText.value = "";
+  bibVis.value = workspace.space === "personal" ? "private" : "lab_public";
+  zoteroDrawerOpen.value = true;
+}
+
 async function onBibFileChange(e: Event) {
-  const input = e.target as HTMLInputElement;
-  const f = input.files?.[0];
+  const f = (e.target as HTMLInputElement).files?.[0];
   if (f) bibText.value = await f.text();
 }
 
 async function submitZotero() {
-  if (!bibText.value.trim()) return;
+  if (!bibText.value.trim() || bibImporting.value) return;
   bibImporting.value = true;
   try {
     const res = await apiFetch<{ importedCount: number; parsedPdfCount: number; papers: PaperRecord[] }>(
@@ -220,19 +276,27 @@ async function submitZotero() {
         })
       }
     );
-    for (const p of res.papers || []) {
-      if (!isInTray(p.id)) toggleTrayPaper(p.id);
-    }
+    for (const p of res.papers || []) if (!isSelected(p.id)) toggleTrayPaper(p.id);
     zoteroDrawerOpen.value = false;
-    bibText.value = "";
-    notify(`Zotero 导入完成：入库 ${res.importedCount} 篇（自动解析 PDF ${res.parsedPdfCount} 篇）`);
+    notify(`已导入 ${res.importedCount} 篇`);
     await refreshWorkspace();
   } catch (err) {
-    notify(err instanceof Error ? err.message : "Zotero 导入失败");
+    notify(err instanceof Error ? err.message : "导入失败");
   } finally {
     bibImporting.value = false;
   }
 }
+
+/* ---------------- Subscriptions ---------------- */
+
+const subDrawerOpen = ref(false);
+const subFormOpen = ref(false);
+const subName = ref("");
+const subQuery = ref("");
+const subTier = ref("CCF-A");
+const subCron = ref("0 9 * * 1,4");
+const subWecom = ref(true);
+const runningSubId = ref<string | null>(null);
 
 async function createSubscription() {
   if (!subName.value.trim() || !subQuery.value.trim()) return;
@@ -244,7 +308,7 @@ async function createSubscription() {
         query: subQuery.value.trim(),
         minTier: subTier.value,
         cronExpr: subCron.value,
-        includeClosedJournals: subClosed.value,
+        includeClosedJournals: true,
         wecomPush: subWecom.value,
         ownerId: workspace.memberId,
         visibility: workspace.space === "personal" ? "private" : "lab_public"
@@ -252,10 +316,11 @@ async function createSubscription() {
     });
     subName.value = "";
     subQuery.value = "";
-    notify("定时文献订阅已创建");
+    subFormOpen.value = false;
+    notify("订阅已创建");
     await refreshWorkspace();
   } catch (err) {
-    notify(err instanceof Error ? err.message : "创建订阅失败");
+    notify(err instanceof Error ? err.message : "创建失败");
   }
 }
 
@@ -266,10 +331,10 @@ async function runSub(id: string) {
       `/api/subscriptions/${encodeURIComponent(id)}/run`,
       { method: "POST", body: JSON.stringify({ pushWecom: true }) }
     );
-    notify(`巡检完成：抓取 ${res.papers.length} 篇（新增 ${res.newCount} 篇）并推送企微`);
+    notify(`新增 ${res.newCount} 篇`);
     await refreshWorkspace();
   } catch (err) {
-    notify(err instanceof Error ? err.message : "巡检失败");
+    notify(err instanceof Error ? err.message : "运行失败");
   } finally {
     runningSubId.value = null;
   }
@@ -277,487 +342,442 @@ async function runSub(id: string) {
 </script>
 
 <template>
-  <div class="view-container">
+  <div class="view-container lit">
     <div class="page-header">
-      <div>
-        <h1 class="page-title">文献雷达与闭源精读</h1>
-      </div>
+      <h1 class="page-title">文献雷达</h1>
       <div class="header-actions">
-        <button class="btn btn-secondary" type="button" @click="subDrawerOpen = true">
-          <Bell :size="14" />
-          <span>定时订阅 ({{ workspace.subscriptions.length }})</span>
+        <button class="icon-btn" type="button" title="订阅" @click="subDrawerOpen = true">
+          <Bell :size="16" :stroke-width="1.6" />
         </button>
-        <button class="btn btn-secondary" type="button" @click="zoteroDrawerOpen = true">
-          <BookMarked :size="14" />
-          <span>导入 Zotero</span>
-        </button>
-        <button class="btn btn-primary" type="button" @click="pdfDrawerOpen = true">
-          <FileUp :size="14" />
-          <span>解析闭源 PDF</span>
+        <div class="add-menu-wrap">
+          <button class="btn btn-primary btn-sm" type="button" @click="addMenuOpen = !addMenuOpen">
+            <Plus :size="14" :stroke-width="2" />
+            <span>添加</span>
+          </button>
+          <Transition name="fade">
+            <div v-if="addMenuOpen" class="menu" role="menu">
+              <button class="menu-item" type="button" role="menuitem" @click="openPdf()">
+                <FileUp :size="15" :stroke-width="1.6" />
+                <span>上传 PDF</span>
+              </button>
+              <button class="menu-item" type="button" role="menuitem" @click="openZotero">
+                <BookMarked :size="15" :stroke-width="1.6" />
+                <span>导入 Zotero</span>
+              </button>
+            </div>
+          </Transition>
+        </div>
+      </div>
+    </div>
+
+    <!-- Search + filters -->
+    <div class="toolbar">
+      <form class="search" @submit.prevent="runLiveSearch">
+        <Search :size="15" :stroke-width="1.6" class="search-icon" />
+        <input v-model="query" type="text" placeholder="搜索文献，回车在线检索" />
+        <span v-if="searching" class="search-hint">检索中…</span>
+        <span v-else-if="query.trim()" class="search-hint">↵ 在线检索</span>
+      </form>
+      <div class="tabs" role="tablist">
+        <button
+          v-for="f in FILTERS"
+          :key="f.id"
+          type="button"
+          role="tab"
+          :class="{ active: filter === f.id }"
+          @click="filter = f.id"
+        >
+          {{ f.label }}
         </button>
       </div>
     </div>
 
-    <!-- Clean Live Search Bar -->
-    <form class="search-bar-shell" @submit.prevent="runLiveSearch">
-      <Search :size="16" class="search-icon" />
-      <input
-        v-model="searchInput"
-        class="search-bare-input"
-        type="text"
-        placeholder="输入英文研究主题实时跨库检索，例如：repository-level code repair agent..."
-      />
-      <label class="check-row" style="margin-right: 6px">
-        <input v-model="includeClosed" type="checkbox" />
-        <span>偏重 IEEE/ACM 闭源期刊</span>
-      </label>
-      <button class="btn btn-accent btn-sm" type="submit" :disabled="searching">
-        {{ searching ? "检索中..." : "实时检索" }}
-      </button>
-    </form>
-
-    <!-- Live Search Results Drawer-like Strip (only shown after a live query) -->
-    <section v-if="liveResults.length > 0" class="live-section">
-      <div class="live-section-head">
-        <span>实时检索结果 · {{ liveSourceSummary }}</span>
-        <button class="btn btn-ghost btn-xs" type="button" @click="liveResults = []">收起结果</button>
-      </div>
-      <div class="paper-list">
-        <article v-for="p in liveResults" :key="p.id" class="paper-row live">
-          <div class="paper-row-main">
-            <div class="paper-badges-line">
-              <span class="tag tag-blue">{{ p.ccfTier }}</span>
-              <span class="tag" :class="p.isClosedAccess ? 'tag-amber' : 'tag-emerald'">
-                {{ p.isClosedAccess ? "闭源期刊" : "开源全文" }}
-              </span>
-              <span class="paper-venue-inline">{{ p.year }} · {{ p.venue }}</span>
-            </div>
-            <h3 class="paper-row-title">{{ p.title }}</h3>
-            <p class="paper-row-abstract">{{ p.abstract }}</p>
-          </div>
-          <div class="paper-row-side">
-            <div class="score-metric tabular">
-              <span class="score-num">{{ p.valueScore }}</span>
-              <span class="score-unit">/100</span>
-            </div>
-            <div class="paper-row-actions">
-              <button class="btn btn-secondary btn-xs" type="button" @click="saveLivePaper(p, 'private')">
-                存个人库
-              </button>
-              <button class="btn btn-primary btn-xs" type="button" @click="saveLivePaper(p, 'lab_public')">
-                推荐课题组
-              </button>
-            </div>
-          </div>
-        </article>
+    <!-- Online results -->
+    <section v-if="liveResults.length" class="group">
+      <header class="group-head">
+        <span>在线结果</span>
+        <span class="group-count tabular">{{ liveResults.length }}</span>
+        <button class="group-close" type="button" title="收起" @click="liveResults = []">
+          <X :size="14" :stroke-width="1.8" />
+        </button>
+      </header>
+      <div
+        v-for="p in liveResults"
+        :key="p.id"
+        class="row"
+        role="button"
+        tabindex="0"
+        @click="openPaper(p)"
+        @keydown.enter="openPaper(p)"
+      >
+        <span class="row-lead" />
+        <span class="row-title">{{ p.title }}</span>
+        <span class="row-meta">{{ shortVenue(p.venue) }} {{ p.year }}</span>
+        <span class="row-tier">{{ shortTier(p.ccfTier) }}</span>
+        <span v-if="isSaved(p.id)" class="row-saved"><Check :size="13" :stroke-width="2" /></span>
+        <span v-else class="row-actions" @click.stop>
+          <button type="button" @click="saveLivePaper(p, 'private')">存入</button>
+          <button type="button" @click="saveLivePaper(p, 'lab_public')">推荐</button>
+        </span>
+        <span class="row-score tabular">{{ p.valueScore }}</span>
       </div>
     </section>
 
-    <!-- Filter Toolbar -->
-    <div class="filter-bar">
-      <div class="segmented">
-        <button class="segmented-item" :class="{ active: filterMode === 'all' }" type="button" @click="filterMode = 'all'">
-          全部 ({{ workspace.papers.length }})
-        </button>
-        <button class="segmented-item" :class="{ active: filterMode === 'closed' }" type="button" @click="filterMode = 'closed'">
-          闭源期刊
-        </button>
-        <button class="segmented-item" :class="{ active: filterMode === 'CCF-A' }" type="button" @click="filterMode = 'CCF-A'">
-          CCF-A
-        </button>
-        <button class="segmented-item" :class="{ active: filterMode === 'code' }" type="button" @click="filterMode = 'code'">
-          附开源代码
-        </button>
-        <button class="segmented-item" :class="{ active: filterMode === 'parsed' }" type="button" @click="filterMode = 'parsed'">
-          已解析 PDF 数值
-        </button>
-      </div>
-
-      <button
-        v-if="workspace.selectedPaperIds.length > 0"
-        class="btn btn-secondary btn-sm"
-        type="button"
-        @click="workspace.activeRoute = 'synthesis'"
+    <!-- Library -->
+    <section class="group">
+      <header v-if="liveResults.length" class="group-head">
+        <span>文献库</span>
+        <span class="group-count tabular">{{ libraryPapers.length }}</span>
+      </header>
+      <div
+        v-for="p in libraryPapers"
+        :key="p.id"
+        class="row"
+        :class="{ selected: isSelected(p.id), 'has-selection': selectedCount > 0 }"
+        role="button"
+        tabindex="0"
+        @click="openPaper(p)"
+        @keydown.enter="openPaper(p)"
       >
-        前往生成对比矩阵（已选 {{ workspace.selectedPaperIds.length }} 篇）
-      </button>
-    </div>
-
-    <!-- Clean Scholarly Paper Feed -->
-    <div v-if="filteredPapers.length > 0" class="paper-list">
-      <article v-for="p in filteredPapers" :key="p.id" class="paper-row">
-        <div class="paper-row-main">
-          <div class="paper-badges-line">
-            <span class="tag tag-blue">{{ p.ccfTier }}</span>
-            <span
-              class="tag"
-              :class="
-                p.extractedResults?.length
-                  ? 'tag-emerald'
-                  : p.isClosedAccess
-                    ? 'tag-amber'
-                    : 'tag-emerald'
-              "
-            >
-              {{
-                p.extractedResults?.length
-                  ? `PDF 全文已解析 (${p.extractedResults.length}项)`
-                  : p.isClosedAccess
-                    ? "闭源期刊 · 元数据"
-                    : "开源全文 OA"
-              }}
-            </span>
-            <span v-if="p.codeUrl" class="tag tag-neutral">
-              <Code2 :size="11" />
-              <span>GitHub</span>
-            </span>
-            <span class="paper-venue-inline tabular">
-              {{ p.year }} · {{ p.venue }} · 被引 {{ p.citationCount }}
-            </span>
-          </div>
-
-          <h3 class="paper-row-title clickable" @click="openInspector(p)">{{ p.title }}</h3>
-          <p class="paper-row-abstract">{{ p.abstract }}</p>
-
-          <!-- Extracted Quantitative Metrics Strip -->
-          <div v-if="p.extractedResults && p.extractedResults.length > 0" class="quant-inline-strip">
-            <span
-              v-for="(m, idx) in p.extractedResults.slice(0, 3)"
-              :key="idx"
-              class="quant-pill tabular"
-            >
-              {{ m.dataset }} · {{ m.metric }}: <strong>{{ m.value }}</strong>
-            </span>
-          </div>
-
-          <div class="paper-meta-tags">
-            <span v-for="t in p.methodTags" :key="t" class="micro-tag">{{ t }}</span>
-            <span v-for="d in p.datasets" :key="d" class="micro-tag dataset">{{ d }}</span>
-          </div>
-        </div>
-
-        <div class="paper-row-side">
-          <div class="score-metric tabular" title="5 维价值综合评分">
-            <span class="score-num">{{ p.valueScore }}</span>
-            <span class="score-unit">/100</span>
-          </div>
-
-          <div class="paper-row-actions">
-            <button
-              class="btn btn-xs"
-              :class="isInTray(p.id) ? 'btn-accent' : 'btn-secondary'"
-              type="button"
-              @click="toggleTrayPaper(p.id)"
-            >
-              <Check v-if="isInTray(p.id)" :size="12" />
-              <Plus v-else :size="12" />
-              <span>{{ isInTray(p.id) ? "已入选矩阵" : "加入矩阵" }}</span>
-            </button>
-            <button class="btn btn-ghost btn-xs" type="button" @click="openInspector(p)">
-              <GitBranch :size="12" />
-              <span>脉络与实测</span>
-            </button>
-            <button
-              v-if="p.visibility === 'private'"
-              class="btn btn-ghost btn-xs"
-              type="button"
-              @click="recommendPaper(p)"
-            >
-              <Share2 :size="12" />
-              <span>推荐</span>
-            </button>
-          </div>
-        </div>
-      </article>
-    </div>
-
-    <div v-else class="empty-state">
-      <p class="empty-state-title">当前筛选条件下暂无文献</p>
-      <p class="empty-state-desc">使用上方实时检索框、上传闭源 PDF 或导入 Zotero `.bib` 扩充文献库。</p>
-    </div>
-
-    <!-- Paper Inspector Drawer (#2, #5, #10 Quantitative Table) -->
-    <SlideDrawer
-      :open="Boolean(inspectorPaper)"
-      :title="inspectorPaper?.title || ''"
-      :subtitle="inspectorPaper ? `${inspectorPaper.year} · ${inspectorPaper.venue} (${inspectorPaper.ccfTier})` : ''"
-      width="560px"
-      @close="inspectorPaper = null"
-    >
-      <div v-if="inspectorPaper" class="inspector-stack">
-        <div class="inspector-meta-bar">
-          <span class="tag tag-blue">价值评分 {{ inspectorPaper.valueScore }}/100</span>
-          <span class="tag tag-neutral tabular">被引 {{ inspectorPaper.citationCount }}</span>
-          <a
-            v-if="inspectorPaper.pdfUrl"
-            :href="inspectorPaper.pdfUrl"
-            target="_blank"
-            rel="noopener"
-            class="btn btn-secondary btn-xs"
-          >
-            <span>访问原文</span>
-            <ExternalLink :size="12" />
-          </a>
-          <a
-            v-if="inspectorPaper.codeUrl"
-            :href="inspectorPaper.codeUrl"
-            target="_blank"
-            rel="noopener"
-            class="btn btn-secondary btn-xs"
-          >
-            <Code2 :size="12" />
-            <span>GitHub 源码</span>
-          </a>
-        </div>
-
-        <div v-if="inspectorPaper.recommendReason" class="recommend-callout">
-          组内推荐语：{{ inspectorPaper.recommendReason }}
-        </div>
-
-        <div>
-          <h4 class="drawer-section-title">摘要</h4>
-          <p class="inspector-prose">{{ inspectorPaper.abstract }}</p>
-        </div>
-
-        <div>
-          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px">
-            <h4 class="drawer-section-title" style="margin: 0">PDF 全文实测数值表</h4>
-            <button
-              class="btn btn-secondary btn-xs"
-              type="button"
-              @click="
-                pdfAttachId = inspectorPaper.id;
-                inspectorPaper = null;
-                pdfDrawerOpen = true;
-              "
-            >
-              <FileUp :size="12" />
-              <span>上传/更新 PDF</span>
-            </button>
-          </div>
-
-          <div
-            v-if="inspectorPaper.extractedResults && inspectorPaper.extractedResults.length > 0"
-            class="table-shell"
-          >
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>数据集</th>
-                  <th>指标</th>
-                  <th>实测值</th>
-                  <th>Baseline 对比</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(r, idx) in inspectorPaper.extractedResults" :key="idx">
-                  <td>{{ r.dataset }}</td>
-                  <td>{{ r.metric }}</td>
-                  <td class="tabular"><strong>{{ r.value }}</strong></td>
-                  <td>{{ r.baseline }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p v-else class="inspector-muted">
-            尚未解析该论文 PDF 全文。点击右上角「上传/更新 PDF」即可经 MinerU / PyMuPDF 抽取精确实验表。
-          </p>
-        </div>
-
-        <div>
-          <h4 class="drawer-section-title">技术演进与引文关联脉络 (#2, #5)</h4>
-          <p v-if="loadingRelated" class="inspector-muted">正在检索关联论文与引文图谱...</p>
-          <div v-else-if="relatedList.length > 0" class="related-list">
-            <div v-for="rel in relatedList" :key="rel.paper.id" class="related-item">
-              <div class="paper-badges-line">
-                <span class="tag tag-blue">{{ rel.relationType }}</span>
-                <span class="tag tag-neutral tabular">相似度 {{ rel.similarityScore }}%</span>
-                <span class="paper-venue-inline">{{ rel.paper.year }} · {{ rel.paper.ccfTier }}</span>
-              </div>
-              <div class="related-title">{{ rel.paper.title }}</div>
-              <div class="related-sub">{{ rel.paper.venue }}</div>
-            </div>
-          </div>
-          <p v-else class="inspector-muted">暂未匹配到关联论文。</p>
-        </div>
+        <button
+          class="check"
+          :class="{ on: isSelected(p.id) }"
+          type="button"
+          :aria-label="isSelected(p.id) ? '移出矩阵' : '加入矩阵'"
+          @click.stop="toggleTrayPaper(p.id)"
+        >
+          <Check v-if="isSelected(p.id)" :size="11" :stroke-width="2.6" />
+        </button>
+        <span class="row-title">{{ p.title }}</span>
+        <Lock v-if="p.visibility === 'private'" :size="12" :stroke-width="1.8" class="row-lock" />
+        <span class="row-meta">{{ shortVenue(p.venue) }} {{ p.year }}</span>
+        <span class="row-tier">{{ shortTier(p.ccfTier) }}</span>
+        <span class="row-score tabular">{{ p.valueScore }}</span>
       </div>
+      <div v-if="!libraryPapers.length" class="empty">
+        {{ query.trim() ? "库里没有匹配的文献，回车在线检索" : "还没有文献" }}
+      </div>
+    </section>
+
+    <!-- Selection bar -->
+    <Transition name="fade">
+      <div v-if="selectedCount > 0" class="selection-bar">
+        <span class="tabular">已选 {{ selectedCount }} 篇</span>
+        <button class="sel-clear" type="button" @click="clearSelection">清空</button>
+        <button class="btn btn-primary btn-sm" type="button" @click="goToMatrix">
+          <span>生成对比矩阵</span>
+          <ArrowRight :size="14" :stroke-width="2" />
+        </button>
+      </div>
+    </Transition>
+
+    <!-- Paper detail -->
+    <SlideDrawer :open="Boolean(inspector)" width="600px" @close="inspector = null">
+      <template #header>
+        <span v-if="inspector" class="crumb">
+          {{ shortVenue(inspector.venue) }} {{ inspector.year }} · {{ inspector.ccfTier }}
+        </span>
+      </template>
+
+      <article v-if="inspector" class="paper">
+        <h2 class="paper-title">{{ inspector.title }}</h2>
+        <p v-if="authorsLine(inspector)" class="paper-authors">{{ authorsLine(inspector) }}</p>
+
+        <div class="paper-facts">
+          <div class="fact">
+            <span class="fact-num tabular">{{ inspector.valueScore }}</span>
+            <span class="fact-label">价值分</span>
+          </div>
+          <div class="fact">
+            <span class="fact-num tabular">{{ inspector.citationCount }}</span>
+            <span class="fact-label">被引</span>
+          </div>
+          <div class="fact-links">
+            <a v-if="inspector.pdfUrl" :href="inspector.pdfUrl" target="_blank" rel="noopener">
+              原文 <ExternalLink :size="12" :stroke-width="1.8" />
+            </a>
+            <a v-if="inspector.codeUrl" :href="inspector.codeUrl" target="_blank" rel="noopener">
+              代码 <ExternalLink :size="12" :stroke-width="1.8" />
+            </a>
+          </div>
+        </div>
+
+        <blockquote v-if="inspector.recommendReason" class="paper-quote">
+          {{ inspector.recommendReason }}
+        </blockquote>
+
+        <section class="paper-section">
+          <h3>摘要</h3>
+          <p class="paper-prose">{{ inspector.abstract || "暂无摘要" }}</p>
+          <p class="paper-venue-full">{{ inspector.venue }}</p>
+        </section>
+
+        <section v-if="inspectorSaved" class="paper-section">
+          <div class="section-head">
+            <h3>实测数值</h3>
+            <button class="text-btn" type="button" @click="openPdf(inspector.id)">
+              {{ inspector.extractedResults?.length ? "重新解析" : "上传 PDF" }}
+            </button>
+          </div>
+          <table v-if="inspector.extractedResults?.length" class="quiet-table tabular">
+            <thead>
+              <tr>
+                <th>数据集</th>
+                <th>指标</th>
+                <th>数值</th>
+                <th>对比</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(r, idx) in inspector.extractedResults" :key="idx">
+                <td>{{ r.dataset }}</td>
+                <td>{{ r.metric }}</td>
+                <td class="strong">{{ r.value }}</td>
+                <td class="muted">{{ r.baseline }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="muted-line">尚未解析</p>
+        </section>
+
+        <section v-if="inspectorSaved" class="paper-section">
+          <h3>相关论文</h3>
+          <p v-if="loadingRelated" class="muted-line">加载中…</p>
+          <ul v-else-if="related.length" class="related">
+            <li v-for="rel in related" :key="rel.paper.id">
+              <span class="related-title">{{ rel.paper.title }}</span>
+              <span class="related-meta">
+                {{ rel.relationType }} · {{ shortVenue(rel.paper.venue) }} {{ rel.paper.year }}
+              </span>
+            </li>
+          </ul>
+          <p v-else class="muted-line">暂无</p>
+        </section>
+      </article>
+
+      <template v-if="inspector" #footer>
+        <template v-if="inspectorSaved">
+          <button
+            v-if="inspector.visibility === 'private'"
+            class="btn btn-ghost btn-sm"
+            type="button"
+            @click="recommendPaper(inspector)"
+          >
+            推荐到课题组
+          </button>
+          <button
+            class="btn btn-sm"
+            :class="isSelected(inspector.id) ? 'btn-secondary' : 'btn-primary'"
+            type="button"
+            @click="toggleTrayPaper(inspector.id)"
+          >
+            <Check v-if="isSelected(inspector.id)" :size="14" :stroke-width="2" />
+            <span>{{ isSelected(inspector.id) ? "已加入矩阵" : "加入矩阵" }}</span>
+          </button>
+        </template>
+        <template v-else>
+          <button class="btn btn-ghost btn-sm" type="button" @click="saveLivePaper(inspector, 'private')">
+            存入我的
+          </button>
+          <button class="btn btn-primary btn-sm" type="button" @click="saveLivePaper(inspector, 'lab_public')">
+            推荐到课题组
+          </button>
+        </template>
+      </template>
     </SlideDrawer>
 
-    <!-- Upload PDF Drawer -->
-    <SlideDrawer
-      :open="pdfDrawerOpen"
-      title="上传闭源 PDF 全文解析"
-      @close="pdfDrawerOpen = false"
-    >
-      <form class="form-stack" @submit.prevent="submitPdfUpload">
-        <label class="field">
-          <span class="field-label">选择本地 PDF 文件（最大 25MB）</span>
-          <input class="input" type="file" accept=".pdf,application/pdf" required @change="onPdfFileChange" />
+    <!-- Upload PDF -->
+    <SlideDrawer :open="pdfDrawerOpen" title="上传 PDF" @close="pdfDrawerOpen = false">
+      <div class="form-stack">
+        <label class="dropzone" :class="{ filled: pdfFile }">
+          <input type="file" accept=".pdf,application/pdf" @change="onPdfFileChange" />
+          <FileUp :size="18" :stroke-width="1.5" />
+          <span>{{ pdfFile ? pdfFile.name : "选择 PDF 文件" }}</span>
         </label>
         <label class="field">
-          <span class="field-label">关联已有文献（可选，留空自动新建）</span>
+          <span class="field-label">关联文献</span>
           <select v-model="pdfAttachId" class="select">
-            <option value="">自动创建新文献记录</option>
+            <option value="">新建一条</option>
             <option v-for="p in workspace.papers" :key="p.id" :value="p.id">
-              [{{ p.ccfTier }}] {{ p.title.slice(0, 48) }}
+              {{ p.title.slice(0, 56) }}
             </option>
           </select>
         </label>
-        <div class="form-grid-2">
-          <label class="field">
-            <span class="field-label">期刊 / 会议名称（可选）</span>
-            <input v-model="pdfVenue" class="input" type="text" placeholder="如 IEEE TPAMI / TSE" />
-          </label>
-          <label class="field">
-            <span class="field-label">归档空间</span>
-            <select v-model="pdfVis" class="select">
-              <option value="lab_public">课题组公共空间</option>
-              <option value="private">个人私密空间</option>
-            </select>
-          </label>
-        </div>
-        <div style="display: flex; justify-content: flex-end; gap: 8px">
-          <button class="btn btn-ghost" type="button" @click="pdfDrawerOpen = false">取消</button>
-          <button class="btn btn-primary" type="submit" :disabled="pdfParsing">
-            {{ pdfParsing ? "正在解析表格与全文..." : "开始解析并抽取矩阵" }}
-          </button>
-        </div>
-      </form>
-    </SlideDrawer>
-
-    <!-- Zotero Import Drawer -->
-    <SlideDrawer
-      :open="zoteroDrawerOpen"
-      title="导入 Zotero / BetterBibTeX (.bib)"
-      @close="zoteroDrawerOpen = false"
-    >
-      <form class="form-stack" @submit.prevent="submitZotero">
         <label class="field">
-          <span class="field-label">上传 .bib 文件</span>
-          <input class="input" type="file" accept=".bib,.txt" @change="onBibFileChange" />
+          <span class="field-label">期刊 / 会议</span>
+          <input v-model="pdfVenue" class="input" type="text" placeholder="可选" />
         </label>
-        <label class="field">
-          <span class="field-label">或直接粘贴 BibTeX 内容</span>
-          <textarea
-            v-model="bibText"
-            class="textarea"
-            rows="9"
-            placeholder="@article{zhang2025,&#10;  title={...},&#10;  journal={IEEE Transactions on Software Engineering},&#10;  year={2025}&#10;}"
-            required
-          />
-        </label>
-        <div class="form-grid-2">
-          <label class="field">
-            <span class="field-label">归档空间</span>
-            <select v-model="bibVis" class="select">
-              <option value="lab_public">课题组公共空间</option>
-              <option value="private">个人私密空间</option>
-            </select>
-          </label>
-          <label class="check-row" style="align-self: end; padding-bottom: 8px">
-            <input v-model="bibAutoPdf" type="checkbox" />
-            <span>自动解析本地附带 PDF</span>
-          </label>
-        </div>
-        <div style="display: flex; justify-content: flex-end; gap: 8px">
-          <button class="btn btn-ghost" type="button" @click="zoteroDrawerOpen = false">取消</button>
-          <button class="btn btn-primary" type="submit" :disabled="bibImporting">
-            {{ bibImporting ? "导入解析中..." : "导入文献库" }}
-          </button>
-        </div>
-      </form>
-    </SlideDrawer>
-
-    <!-- Subscriptions Drawer -->
-    <SlideDrawer
-      :open="subDrawerOpen"
-      title="小方向定时文献订阅"
-      width="500px"
-      @close="subDrawerOpen = false"
-    >
-      <div class="form-stack">
-        <div class="sub-list">
-          <div v-for="s in workspace.subscriptions" :key="s.id" class="sub-row">
-            <div class="sub-row-head">
-              <strong>{{ s.name }}</strong>
-              <span class="tag tag-neutral tabular">{{ s.cronExpr }}</span>
-            </div>
-            <div class="sub-row-query">{{ s.query }}</div>
-            <div class="sub-row-foot">
-              <span class="inspector-muted">
-                最低 {{ s.minTier }} · {{ s.includeClosedJournals ? "含闭源期刊" : "仅开源" }} · 上次新增 {{ s.lastNewCount }} 篇
-              </span>
-              <button
-                class="btn btn-secondary btn-xs"
-                type="button"
-                :disabled="runningSubId === s.id"
-                @click="runSub(s.id)"
-              >
-                <RefreshCw :size="11" />
-                <span>{{ runningSubId === s.id ? "巡检中..." : "立即巡检" }}</span>
-              </button>
-            </div>
+        <div class="field">
+          <span class="field-label">保存到</span>
+          <div class="segmented" style="align-self: flex-start">
+            <button class="segmented-item" :class="{ active: pdfVis === 'lab_public' }" type="button" @click="pdfVis = 'lab_public'">课题组</button>
+            <button class="segmented-item" :class="{ active: pdfVis === 'private' }" type="button" @click="pdfVis = 'private'">我的</button>
           </div>
         </div>
-
-        <div style="height: 1px; background: var(--border-subtle); margin: 4px 0" />
-
-        <form class="form-stack" @submit.prevent="createSubscription">
-          <h4 class="drawer-section-title" style="margin: 0">新增订阅规则</h4>
-          <label class="field">
-            <span class="field-label">订阅名称</span>
-            <input v-model="subName" class="input" type="text" placeholder="如：VLM 长上下文推理" required />
-          </label>
-          <label class="field">
-            <span class="field-label">检索关键词（英文）</span>
-            <input v-model="subQuery" class="input" type="text" placeholder="如：vision language long context" required />
-          </label>
-          <div class="form-grid-2">
-            <label class="field">
-              <span class="field-label">最低评级</span>
-              <select v-model="subTier" class="select">
-                <option value="Any">不限级别</option>
-                <option value="CCF-B">至少 CCF-B</option>
-                <option value="CCF-A">仅看 CCF-A</option>
-              </select>
-            </label>
-            <label class="field">
-              <span class="field-label">巡检周期</span>
-              <select v-model="subCron" class="select">
-                <option value="0 9 * * *">每天 09:00</option>
-                <option value="0 9 * * 1,4">每周一/四 09:00</option>
-                <option value="0 8 * * 1">每周一组会前</option>
-              </select>
-            </label>
-          </div>
-          <div style="display: flex; gap: 16px">
-            <label class="check-row"><input v-model="subClosed" type="checkbox" /> <span>覆盖闭源期刊</span></label>
-            <label class="check-row"><input v-model="subWecom" type="checkbox" /> <span>自动推送企业微信</span></label>
-          </div>
-          <button class="btn btn-primary" type="submit">保存订阅任务</button>
-        </form>
       </div>
+      <template #footer>
+        <button class="btn btn-ghost btn-sm" type="button" @click="pdfDrawerOpen = false">取消</button>
+        <button class="btn btn-primary btn-sm" type="button" :disabled="!pdfFile || pdfParsing" @click="submitPdfUpload">
+          {{ pdfParsing ? "解析中…" : "开始解析" }}
+        </button>
+      </template>
+    </SlideDrawer>
+
+    <!-- Zotero -->
+    <SlideDrawer :open="zoteroDrawerOpen" title="导入 Zotero" @close="zoteroDrawerOpen = false">
+      <div class="form-stack">
+        <label class="dropzone compact">
+          <input type="file" accept=".bib,.txt" @change="onBibFileChange" />
+          <BookMarked :size="16" :stroke-width="1.5" />
+          <span>选择 .bib 文件</span>
+        </label>
+        <textarea
+          v-model="bibText"
+          class="textarea mono"
+          rows="10"
+          placeholder="或粘贴 BibTeX"
+        />
+        <div class="field">
+          <span class="field-label">保存到</span>
+          <div class="segmented" style="align-self: flex-start">
+            <button class="segmented-item" :class="{ active: bibVis === 'lab_public' }" type="button" @click="bibVis = 'lab_public'">课题组</button>
+            <button class="segmented-item" :class="{ active: bibVis === 'private' }" type="button" @click="bibVis = 'private'">我的</button>
+          </div>
+        </div>
+        <label class="check-row">
+          <input v-model="bibAutoPdf" type="checkbox" />
+          <span>同时解析附带的 PDF</span>
+        </label>
+      </div>
+      <template #footer>
+        <button class="btn btn-ghost btn-sm" type="button" @click="zoteroDrawerOpen = false">取消</button>
+        <button class="btn btn-primary btn-sm" type="button" :disabled="!bibText.trim() || bibImporting" @click="submitZotero">
+          {{ bibImporting ? "导入中…" : "导入" }}
+        </button>
+      </template>
+    </SlideDrawer>
+
+    <!-- Subscriptions -->
+    <SlideDrawer :open="subDrawerOpen" title="订阅" @close="subDrawerOpen = false">
+      <ul class="subs">
+        <li v-for="s in workspace.subscriptions" :key="s.id" class="sub">
+          <div class="sub-main">
+            <span class="sub-name">{{ s.name }}</span>
+            <span class="sub-meta">{{ humanCron(s.cronExpr) }} · {{ s.query }}</span>
+          </div>
+          <button class="text-btn" type="button" :disabled="runningSubId === s.id" @click="runSub(s.id)">
+            {{ runningSubId === s.id ? "运行中…" : "立即运行" }}
+          </button>
+        </li>
+        <li v-if="!workspace.subscriptions.length" class="muted-line">还没有订阅</li>
+      </ul>
+
+      <button v-if="!subFormOpen" class="add-line" type="button" @click="subFormOpen = true">
+        <Plus :size="14" :stroke-width="1.8" />
+        <span>新建订阅</span>
+      </button>
+
+      <form v-else class="form-stack sub-form" @submit.prevent="createSubscription">
+        <input v-model="subName" class="input" type="text" placeholder="名称，如 长上下文推理" required />
+        <input v-model="subQuery" class="input" type="text" placeholder="英文关键词，如 long context reasoning" required />
+        <div class="form-grid-2">
+          <select v-model="subCron" class="select">
+            <option value="0 9 * * *">每天 09:00</option>
+            <option value="0 9 * * 1,4">周一、周四 09:00</option>
+            <option value="0 8 * * 1">周一 08:00</option>
+          </select>
+          <select v-model="subTier" class="select">
+            <option value="Any">不限等级</option>
+            <option value="CCF-B">CCF-B 及以上</option>
+            <option value="CCF-A">仅 CCF-A</option>
+          </select>
+        </div>
+        <label class="check-row">
+          <input v-model="subWecom" type="checkbox" />
+          <span>推送到企业微信</span>
+        </label>
+        <div class="form-actions">
+          <button class="btn btn-ghost btn-sm" type="button" @click="subFormOpen = false">取消</button>
+          <button class="btn btn-primary btn-sm" type="submit">保存</button>
+        </div>
+      </form>
     </SlideDrawer>
   </div>
 </template>
 
 <style scoped>
-.search-bar-shell {
+/* Full-height column so the selection bar can rest at the viewport bottom */
+.lit {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 28px;
+}
+
+/* ---------- Header add menu ---------- */
+.add-menu-wrap {
+  position: relative;
+}
+
+.menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 50;
+  min-width: 168px;
+  padding: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+
+.menu-item {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 8px 6px 14px;
-  border: 1px solid var(--border-default);
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+
+.menu-item:hover {
+  background: var(--bg-hover);
+}
+
+.menu-item :deep(svg) {
+  color: var(--ink-tertiary);
+}
+
+/* ---------- Toolbar ---------- */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-bottom: 20px;
+}
+
+.search {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
-  box-shadow: var(--shadow-xs);
-  margin-bottom: 18px;
   transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
 }
 
-.search-bar-shell:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+.search:focus-within {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 4px rgba(24, 24, 27, 0.035);
 }
 
 .search-icon {
@@ -765,273 +785,559 @@ async function runSub(id: string) {
   flex-shrink: 0;
 }
 
-.search-bare-input {
+.search input {
   flex: 1;
   min-width: 0;
   border: none;
   outline: none;
   background: transparent;
-  font-size: 13.5px;
+  font-size: 14px;
   color: var(--ink-primary);
 }
 
-.live-section {
-  margin-bottom: 22px;
-  padding: 14px 16px;
-  border-radius: var(--radius-md);
-  background: #f8fafc;
-  border: 1px solid var(--accent-border);
-}
-
-.live-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--accent);
-}
-
-.filter-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 14px;
-}
-
-.paper-list {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
-  overflow: hidden;
-}
-
-.paper-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 16px 18px;
-  border-bottom: 1px solid var(--border-subtle);
-  transition: background 120ms var(--ease-out);
-}
-
-.paper-row:last-child {
-  border-bottom: none;
-}
-
-.paper-row:hover {
-  background: rgba(247, 248, 250, 0.72);
-}
-
-.paper-row-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.paper-badges-line {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-
-.paper-venue-inline {
-  font-size: 12px;
-  color: var(--ink-tertiary);
-}
-
-.paper-row-title {
-  margin: 0 0 6px;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  line-height: 1.4;
-  color: var(--ink-primary);
-}
-
-.paper-row-title.clickable {
-  cursor: pointer;
-}
-
-.paper-row-title.clickable:hover {
-  color: var(--accent);
-}
-
-.paper-row-abstract {
-  margin: 0 0 10px;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--ink-secondary);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.quant-inline-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.quant-pill {
-  font-size: 11.5px;
-  padding: 2px 8px;
-  border-radius: var(--radius-xs);
-  background: var(--emerald-soft);
-  color: var(--emerald);
-}
-
-.paper-meta-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.micro-tag {
-  font-size: 11px;
-  color: var(--ink-tertiary);
-  background: var(--bg-subtle);
-  padding: 2px 7px;
-  border-radius: 4px;
-}
-
-.micro-tag.dataset {
-  font-family: var(--font-mono);
-}
-
-.paper-row-side {
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.score-metric {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 1px;
-}
-
-.score-num {
-  font-size: 18px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  color: var(--ink-primary);
-}
-
-.score-unit {
-  font-size: 11px;
+.search input::placeholder {
   color: var(--ink-muted);
 }
 
-.paper-row-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+.search-hint {
+  font-size: 12px;
+  color: var(--ink-muted);
+  white-space: nowrap;
 }
 
-.inspector-stack {
+.tabs {
   display: flex;
-  flex-direction: column;
-  gap: 18px;
+  gap: 2px;
 }
 
-.inspector-meta-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.recommend-callout {
-  padding: 10px 12px;
+.tabs button {
+  height: 30px;
+  padding: 0 10px;
+  border: none;
   border-radius: var(--radius-sm);
-  background: var(--accent-soft);
-  color: #1e40af;
-  font-size: 12.5px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: 13px;
+  transition: color 120ms var(--ease-out), background 120ms var(--ease-out);
 }
 
-.drawer-section-title {
-  margin: 0 0 8px;
-  font-size: 13px;
-  font-weight: 600;
+.tabs button:hover {
   color: var(--ink-primary);
 }
 
-.inspector-prose {
-  margin: 0;
+.tabs button.active {
+  color: var(--ink-primary);
+  background: var(--bg-active);
+  font-weight: 500;
+}
+
+/* ---------- Groups & rows ---------- */
+.group + .group {
+  margin-top: 32px;
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 12px;
   font-size: 13px;
-  line-height: 1.65;
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.group-count {
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.group-close {
+  margin-left: auto;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.group-close:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 46px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  outline: none;
+  transition: background 120ms var(--ease-out);
+}
+
+.row:hover,
+.row:focus-visible {
+  background: var(--bg-hover);
+}
+
+.row-lead {
+  width: 16px;
+  flex-shrink: 0;
+}
+
+.check {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 120ms var(--ease-out), background 120ms var(--ease-out), border-color 120ms var(--ease-out);
+}
+
+.row:hover .check,
+.row.has-selection .check,
+.check:focus-visible {
+  opacity: 1;
+}
+
+.check.on {
+  opacity: 1;
+  background: var(--ink-primary);
+  border-color: var(--ink-primary);
+}
+
+.row-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-lock {
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.row-meta {
+  width: 108px;
+  flex-shrink: 0;
+  font-size: 12.5px;
+  color: var(--ink-tertiary);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-tier {
+  width: 14px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-tertiary);
+  text-align: center;
+}
+
+.row-score {
+  width: 28px;
+  flex-shrink: 0;
+  font-size: 13px;
+  color: var(--ink-primary);
+  text-align: right;
+}
+
+.row-saved {
+  color: var(--emerald);
+  display: inline-flex;
+}
+
+.row-actions {
+  display: inline-flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 120ms var(--ease-out);
+}
+
+.row:hover .row-actions,
+.row:focus-within .row-actions {
+  opacity: 1;
+}
+
+.row-actions button,
+.text-btn {
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+}
+
+.row-actions button:hover,
+.text-btn:hover:not(:disabled) {
+  background: var(--bg-active);
+  color: var(--ink-primary);
+}
+
+.text-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.empty {
+  padding: 72px 0;
+  text-align: center;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+/* ---------- Selection bar ---------- */
+.selection-bar {
+  position: sticky;
+  bottom: 28px;
+  z-index: 20;
+  width: fit-content;
+  margin: auto auto 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 6px 6px 18px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  color: var(--ink-primary);
+}
+
+.selection-bar .btn {
+  border-radius: var(--radius-full);
+}
+
+.sel-clear {
+  border: none;
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: 13px;
+  padding: 0 4px;
+}
+
+.sel-clear:hover {
+  color: var(--ink-primary);
+}
+
+/* ---------- Paper detail ---------- */
+.crumb {
+  font-size: 12.5px;
+  color: var(--ink-tertiary);
+}
+
+.paper-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.016em;
+  color: var(--ink-primary);
+}
+
+.paper-authors {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--ink-tertiary);
+}
+
+.paper-facts {
+  display: flex;
+  align-items: flex-end;
+  gap: 32px;
+  margin: 28px 0;
+}
+
+.fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fact-num {
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1.1;
+  color: var(--ink-primary);
+}
+
+.fact-label {
+  font-size: 12px;
+  color: var(--ink-tertiary);
+}
+
+.fact-links {
+  margin-left: auto;
+  display: flex;
+  gap: 16px;
+}
+
+.fact-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
   color: var(--ink-secondary);
 }
 
-.inspector-muted {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ink-tertiary);
+.fact-links a:hover {
+  color: var(--ink-primary);
+  text-decoration: none;
 }
 
-.related-list,
-.sub-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.paper-quote {
+  margin: 0 0 28px;
+  padding: 2px 0 2px 14px;
+  border-left: 2px solid var(--border-strong);
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--ink-secondary);
 }
 
-.related-item,
-.sub-row {
-  padding: 11px 12px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-sidebar);
+.paper-section {
+  padding-top: 24px;
+  margin-top: 24px;
+  border-top: 1px solid var(--border-subtle);
 }
 
-.related-title {
+.paper-section h3 {
+  margin: 0 0 12px;
   font-size: 13px;
-  font-weight: 600;
-  margin-top: 2px;
-}
-
-.related-sub,
-.sub-row-query {
-  font-size: 12px;
+  font-weight: 500;
   color: var(--ink-tertiary);
-  margin-top: 3px;
-  font-family: var(--font-mono);
 }
 
-.sub-row-head,
-.sub-row-foot {
+.section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.section-head h3 {
+  margin: 0;
+}
+
+.paper-prose {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--ink-primary);
+}
+
+.paper-venue-full {
+  margin: 12px 0 0;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.quiet-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.quiet-table th {
+  text-align: left;
+  font-weight: 400;
+  font-size: 12px;
+  color: var(--ink-muted);
+  padding: 0 0 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.quiet-table td {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+}
+
+.quiet-table tr:last-child td {
+  border-bottom: none;
+}
+
+.quiet-table .strong {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.quiet-table .muted {
+  color: var(--ink-tertiary);
+}
+
+.muted-line {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.related {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.related li {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.related-title {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-primary);
+}
+
+.related-meta {
+  font-size: 12px;
+  color: var(--ink-tertiary);
+}
+
+/* ---------- Forms ---------- */
+.dropzone {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 128px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  color: var(--ink-tertiary);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.dropzone.compact {
+  flex-direction: row;
+  height: 52px;
+}
+
+.dropzone:hover {
+  background: var(--bg-hover);
+}
+
+.dropzone.filled {
+  border-style: solid;
+  color: var(--ink-primary);
+}
+
+.dropzone input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.textarea.mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.subs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sub {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.sub-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sub-name {
+  font-size: 14px;
+  color: var(--ink-primary);
+}
+
+.sub-meta {
+  font-size: 12.5px;
+  color: var(--ink-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.add-line {
+  margin-top: 12px;
+  height: 34px;
+  padding: 0 8px;
+  margin-left: -8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink-tertiary);
+}
+
+.add-line:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.sub-form {
+  margin-top: 20px;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
   gap: 8px;
 }
 
-.sub-row-foot {
-  margin-top: 8px;
-}
-
-@media (max-width: 760px) {
-  .paper-row {
+@media (max-width: 900px) {
+  .toolbar {
     flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
   }
-  .paper-row-side {
-    flex-direction: row;
-    align-items: center;
-    width: 100%;
+  .row-meta {
+    display: none;
   }
 }
 </style>
