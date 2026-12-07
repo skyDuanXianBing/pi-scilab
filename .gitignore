@@ -8,3 +8,5 @@ data/pdfs/
 .DS_Store
 __pycache__/
 *.pyc
+# Runtime KB output (seed notes stay tracked)
+data/kb/

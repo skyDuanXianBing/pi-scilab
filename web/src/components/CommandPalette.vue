@@ -29,15 +29,15 @@ interface CmdItem {
 
 const commands = computed<CmdItem[]>(() => {
   const base: CmdItem[] = [
-    { id: "nav-kanban", group: "导航", label: "前往研究看板", hint: "5 阶段流水线", icon: KanbanSquare, run: () => (workspace.activeRoute = "kanban") },
-    { id: "nav-lit", group: "导航", label: "前往文献雷达", hint: "闭源期刊 / PDF / Zotero", icon: Radar, run: () => (workspace.activeRoute = "literature") },
-    { id: "nav-synth", group: "导航", label: "前往矩阵与综述", hint: "Dataset × Metric × Baseline", icon: Table2, run: () => (workspace.activeRoute = "synthesis") },
-    { id: "nav-kb", group: "导航", label: "前往双空间知识库", hint: "SQLite FTS5 + Markdown", icon: BookOpen, run: () => (workspace.activeRoute = "kb") },
-    { id: "nav-agents", group: "导航", label: "前往 Pi 技能与审查", hint: "Subagents & Skills", icon: Cpu, run: () => (workspace.activeRoute = "agents") },
-    { id: "nav-team", group: "导航", label: "前往同门与企微", hint: "@机器人联调 & 技能匹配", icon: MessageSquare, run: () => (workspace.activeRoute = "team") },
-    { id: "sp-lab", group: "工作空间", label: "切换至课题组公共空间", hint: "Lab Commons", icon: Globe, run: () => void switchSpace("lab") },
-    { id: "sp-priv", group: "工作空间", label: "切换至我的个人私密空间", hint: "Personal (需登录)", icon: Lock, run: () => void switchSpace("personal") },
-    { id: "open-settings", group: "系统", label: "打开模型与 PDF 引擎设置", hint: "DeepSeek / OpenAI / Ollama", icon: Settings, run: () => (workspace.settingsDrawerOpen = true) }
+    { id: "nav-kanban", group: "导航", label: "研究看板", hint: "", icon: KanbanSquare, run: () => (workspace.activeRoute = "kanban") },
+    { id: "nav-lit", group: "导航", label: "文献雷达", hint: "", icon: Radar, run: () => (workspace.activeRoute = "literature") },
+    { id: "nav-synth", group: "导航", label: "矩阵与综述", hint: "", icon: Table2, run: () => (workspace.activeRoute = "synthesis") },
+    { id: "nav-kb", group: "导航", label: "知识库", hint: "", icon: BookOpen, run: () => (workspace.activeRoute = "kb") },
+    { id: "nav-agents", group: "导航", label: "智能体", hint: "", icon: Cpu, run: () => (workspace.activeRoute = "agents") },
+    { id: "nav-team", group: "导航", label: "同门协作", hint: "", icon: MessageSquare, run: () => (workspace.activeRoute = "team") },
+    { id: "sp-lab", group: "空间", label: "切换到课题组", hint: "", icon: Globe, run: () => void switchSpace("lab") },
+    { id: "sp-priv", group: "空间", label: "切换到我的", hint: "", icon: Lock, run: () => void switchSpace("personal") },
+    { id: "open-settings", group: "系统", label: "设置", hint: "", icon: Settings, run: () => (workspace.settingsDrawerOpen = true) }
   ];
 
   const q = query.value.trim().toLowerCase();
@@ -53,7 +53,7 @@ const commands = computed<CmdItem[]>(() => {
       id: `p-${p.id}`,
       group: "文献",
       label: p.title,
-      hint: `${p.ccfTier} · ${p.year}`,
+      hint: `${p.year}`,
       icon: Radar,
       run: () => {
         workspace.activeRoute = "literature";
@@ -109,7 +109,7 @@ onUnmounted(() => window.removeEventListener("keydown", onGlobalKeydown));
               v-model="query"
               class="cmd-input"
               type="text"
-              placeholder="输入页面名称、文献标题或快捷操作..."
+              placeholder="搜索页面或文献"
               @keydown.enter.prevent="commands[0] && execute(commands[0])"
             />
             <kbd class="kbd-esc">ESC</kbd>
@@ -127,7 +127,7 @@ onUnmounted(() => window.removeEventListener("keydown", onGlobalKeydown));
               <span class="cmd-item-hint">{{ item.hint }}</span>
               <ArrowRight :size="13" class="cmd-arrow" />
             </button>
-            <div v-if="commands.length === 0" class="cmd-empty">未匹配到快捷命令或文献</div>
+            <div v-if="commands.length === 0" class="cmd-empty">没有结果</div>
           </div>
         </div>
       </div>

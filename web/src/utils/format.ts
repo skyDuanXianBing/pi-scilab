@@ -58,3 +58,16 @@ export function humanCron(expr: string): string {
   if (days.some((d) => !d)) return expr;
   return `${days.join("、")} ${time}`;
 }
+
+/** "刚刚" / "5 分钟前" / "3 天前" / "2026-11-02" */
+export function relativeTime(iso?: string | null): string {
+  if (!iso) return "";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "";
+  const diff = Math.max(0, Date.now() - t) / 1000;
+  if (diff < 60) return "刚刚";
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  if (diff < 86400 * 7) return `${Math.floor(diff / 86400)} 天前`;
+  return new Date(t).toISOString().slice(0, 10);
+}

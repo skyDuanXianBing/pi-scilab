@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { CheckCircle2, Copy, Cpu, FileText, Sparkles, Zap } from "lucide-vue-next";
+import { ChevronRight } from "lucide-vue-next";
 import SlideDrawer from "../SlideDrawer.vue";
 import { apiFetch } from "../../services/api";
 import { notify, refreshWorkspace, workspace } from "../../stores/workspace";
@@ -19,10 +19,20 @@ const pdfEngine = ref("auto");
 const saving = ref(false);
 const testing = ref(false);
 const testResult = ref<{ ok: boolean; text: string } | null>(null);
+const envOpen = ref(false);
 
-const currentPreset = computed(() =>
-  cfg.value?.presets.find((p) => p.id === provider.value)
-);
+const currentPreset = computed(() => cfg.value?.presets.find((p) => p.id === provider.value));
+
+const engineOptions = computed(() => {
+  const e = pdfEngines.value;
+  return [
+    { id: "auto", label: "自动", ready: true },
+    { id: "mineru", label: "MinerU", ready: Boolean(e?.mineru.available) },
+    { id: "pymupdf", label: "PyMuPDF", ready: Boolean(e?.pymupdf.available) },
+    { id: "pypdf", label: "pypdf", ready: Boolean(e?.pypdf.available) },
+    { id: "builtin", label: "内置", ready: true }
+  ];
+});
 
 async function loadSettings() {
   const data = await apiFetch<{ llmConfig: LlmConfigPublic; pdfEngines: PdfEngineDetection }>(
@@ -37,6 +47,7 @@ async function loadSettings() {
   apiKey.value = "";
   openalexApiKey.value = "";
   testResult.value = null;
+  envOpen.value = false;
 }
 
 watch(
@@ -67,7 +78,7 @@ async function save() {
         pdfEngine: pdfEngine.value
       })
     });
-    notify("模型与 PDF 引擎配置已保存并热重载 Pi 内核");
+    notify("已保存");
     await refreshWorkspace();
     await loadSettings();
   } catch (err) {
@@ -81,19 +92,15 @@ async function testConnection() {
   testing.value = true;
   testResult.value = null;
   try {
-    const res = await apiFetch<{
-      ok: boolean;
-      provider: string;
-      model: string;
-      latencyMs: number;
-      replyPreview?: string;
-      error?: string;
-    }>("/api/settings/llm/test", { method: "POST", body: JSON.stringify({}) });
+    const res = await apiFetch<{ ok: boolean; latencyMs: number; error?: string }>("/api/settings/llm/test", {
+      method: "POST",
+      body: JSON.stringify({})
+    });
     testResult.value = res.ok
-      ? { ok: true, text: `连通成功 (${res.provider}/${res.model}, ${res.latencyMs}ms)：${res.replyPreview}` }
-      : { ok: false, text: res.error || "连通性校验未通过" };
+      ? { ok: true, text: `连接正常 · ${res.latencyMs} ms` }
+      : { ok: false, text: res.error || "连接失败" };
   } catch (err) {
-    testResult.value = { ok: false, text: err instanceof Error ? err.message : "请求失败" };
+    testResult.value = { ok: false, text: err instanceof Error ? err.message : "连接失败" };
   } finally {
     testing.value = false;
   }
@@ -102,192 +109,201 @@ async function testConnection() {
 async function copyEnv() {
   if (!cfg.value?.envWizardSnippet) return;
   await navigator.clipboard.writeText(cfg.value.envWizardSnippet);
-  notify("已复制 .env 配置模板");
+  notify("已复制");
 }
 </script>
 
 <template>
-  <SlideDrawer
-    :open="workspace.settingsDrawerOpen"
-    title="模型与 PDF 解析引擎设置"
-    width="520px"
-    @close="workspace.settingsDrawerOpen = false"
-  >
-    <form v-if="cfg" class="form-stack" @submit.prevent="save">
-      <div class="group-heading">
-        <Sparkles :size="14" />
-        <span>大模型 Provider</span>
-      </div>
+  <SlideDrawer :open="workspace.settingsDrawerOpen" width="540px" @close="workspace.settingsDrawerOpen = false">
+    <template #header>
+      <span class="q-crumb">设置</span>
+    </template>
 
-      <label class="field">
-        <span class="field-label">服务商</span>
-        <select v-model="provider" class="select" @change="onProviderChange">
-          <option v-for="p in cfg.presets" :key="p.id" :value="p.id">{{ p.label }}</option>
-        </select>
-        <span v-if="currentPreset" class="field-note">{{ currentPreset.notes }}</span>
-      </label>
+    <form v-if="cfg" id="settings-form" @submit.prevent="save">
+      <section class="q-section">
+        <h3>模型</h3>
+        <dl class="q-props flush">
+          <dt>服务商</dt>
+          <dd>
+            <select v-model="provider" class="q-prop-select" @change="onProviderChange">
+              <option v-for="p in cfg.presets" :key="p.id" :value="p.id">{{ p.label }}</option>
+            </select>
+          </dd>
+          <dt>模型</dt>
+          <dd>
+            <input v-model="model" class="q-prop-input mono" type="text" required />
+          </dd>
+          <dt>接口地址</dt>
+          <dd>
+            <input v-model="baseUrl" class="q-prop-input mono" type="text" required />
+          </dd>
+          <dt>API Key</dt>
+          <dd>
+            <input
+              v-model="apiKey"
+              class="q-prop-input mono"
+              type="password"
+              autocomplete="off"
+              :placeholder="cfg.hasApiKey ? `已配置 ${cfg.apiKeyMasked}` : '粘贴 Key'"
+            />
+          </dd>
+        </dl>
+        <p v-if="testResult" class="test-line">
+          <span class="q-dot" :class="testResult.ok ? 'ok' : 'warn'" />
+          {{ testResult.text }}
+        </p>
+      </section>
 
-      <div class="form-grid-2">
-        <label class="field">
-          <span class="field-label">Model ID</span>
-          <input v-model="model" class="input" type="text" required />
-        </label>
-        <label class="field">
-          <span class="field-label">Base URL</span>
-          <input v-model="baseUrl" class="input" type="text" required />
-        </label>
-      </div>
+      <section class="q-section">
+        <h3>文献检索</h3>
+        <dl class="q-props flush">
+          <dt>OpenAlex</dt>
+          <dd>
+            <input
+              v-model="openalexApiKey"
+              class="q-prop-input mono"
+              type="password"
+              autocomplete="off"
+              :placeholder="cfg.hasOpenalexKey ? `已配置 ${cfg.openalexKeyMasked}` : '可选'"
+            />
+          </dd>
+        </dl>
+      </section>
 
-      <div class="form-grid-2">
-        <label class="field">
-          <span class="field-label">
-            Provider API Key
-            <span v-if="cfg.hasApiKey" class="saved-tag">已配置 {{ cfg.apiKeyMasked }}</span>
-          </span>
-          <input
-            v-model="apiKey"
-            class="input"
-            type="password"
-            :placeholder="cfg.hasApiKey ? '留空保持现有 Key' : '粘贴 API Key'"
-          />
-        </label>
-        <label class="field">
-          <span class="field-label">
-            OPENALEX_API_KEY
-            <span v-if="cfg.hasOpenalexKey" class="saved-tag">已配置 {{ cfg.openalexKeyMasked }}</span>
-          </span>
-          <input
-            v-model="openalexApiKey"
-            class="input"
-            type="password"
-            :placeholder="cfg.hasOpenalexKey ? '留空保持现有 Key' : '可选，防 429 限流'"
-          />
-        </label>
-      </div>
+      <section class="q-section">
+        <h3>PDF 解析</h3>
+        <ul class="engines" role="radiogroup">
+          <li v-for="e in engineOptions" :key="e.id">
+            <button
+              type="button"
+              role="radio"
+              :aria-checked="pdfEngine === e.id"
+              :class="{ active: pdfEngine === e.id }"
+              @click="pdfEngine = e.id"
+            >
+              <span class="radio" />
+              <span class="engine-name">{{ e.label }}</span>
+              <span v-if="!e.ready" class="engine-off">未安装</span>
+            </button>
+          </li>
+        </ul>
+      </section>
 
-      <div class="divider" />
-
-      <div class="group-heading">
-        <FileText :size="14" />
-        <span>闭源 PDF 全文解析引擎</span>
-      </div>
-
-      <label class="field">
-        <span class="field-label">解析策略（环境推荐：{{ pdfEngines?.recommended || "auto" }}）</span>
-        <select v-model="pdfEngine" class="select">
-          <option value="auto">auto（优先 MinerU → PyMuPDF → pypdf）</option>
-          <option value="mineru">MinerU（双栏论文与公式最佳）</option>
-          <option value="pymupdf">PyMuPDF（高速表格与全文解析）</option>
-          <option value="pypdf">pypdf（轻量纯 Python）</option>
-          <option value="builtin">builtin（零依赖兜底）</option>
-        </select>
-      </label>
-
-      <div v-if="pdfEngines" class="engine-badges">
-        <span class="tag" :class="pdfEngines.mineru.available ? 'tag-emerald' : 'tag-neutral'">
-          MinerU {{ pdfEngines.mineru.available ? "就绪" : "未安装" }}
-        </span>
-        <span class="tag" :class="pdfEngines.pymupdf.available ? 'tag-emerald' : 'tag-neutral'">
-          PyMuPDF {{ pdfEngines.pymupdf.available ? pdfEngines.pymupdf.version || "就绪" : "未安装" }}
-        </span>
-        <span class="tag" :class="pdfEngines.pypdf.available ? 'tag-emerald' : 'tag-neutral'">
-          pypdf {{ pdfEngines.pypdf.available ? "就绪" : "未安装" }}
-        </span>
-        <span class="tag tag-blue">Python {{ pdfEngines.pythonVersion }}</span>
-      </div>
-
-      <div v-if="testResult" class="probe-banner" :class="testResult.ok ? 'ok' : 'warn'">
-        <CheckCircle2 v-if="testResult.ok" :size="14" />
-        <Cpu v-else :size="14" />
-        <span>{{ testResult.text }}</span>
-      </div>
-
-      <div class="drawer-footer-actions">
-        <button class="btn btn-secondary" type="button" :disabled="testing" @click="testConnection">
-          <Zap :size="14" />
-          <span>{{ testing ? "探测中..." : "测试连通性" }}</span>
+      <section class="q-section">
+        <button class="q-text-btn env-toggle" type="button" @click="envOpen = !envOpen">
+          <ChevronRight :size="13" :stroke-width="1.8" :class="{ rot: envOpen }" />
+          环境变量
         </button>
-        <button class="btn btn-primary" type="submit" :disabled="saving">
-          {{ saving ? "保存中..." : "保存并热重载" }}
-        </button>
-      </div>
-
-      <div class="divider" />
-
-      <div class="env-header">
-        <span class="field-label">服务端环境变量模板 (.env)</span>
-        <button class="btn btn-ghost btn-xs" type="button" @click="copyEnv">
-          <Copy :size="12" />
-          <span>复制</span>
-        </button>
-      </div>
-      <pre class="mono-box">{{ cfg.envWizardSnippet }}</pre>
+        <div v-if="envOpen" class="env">
+          <pre>{{ cfg.envWizardSnippet }}</pre>
+          <button class="q-text-btn env-copy" type="button" @click="copyEnv">复制</button>
+        </div>
+      </section>
     </form>
+    <p v-else class="q-muted">加载中…</p>
+
+    <template #footer>
+      <button class="btn btn-ghost btn-sm" type="button" :disabled="testing || !cfg" @click="testConnection">
+        {{ testing ? "测试中…" : "测试连接" }}
+      </button>
+      <button class="btn btn-primary btn-sm" type="submit" form="settings-form" :disabled="saving || !cfg">
+        {{ saving ? "保存中…" : "保存" }}
+      </button>
+    </template>
   </SlideDrawer>
 </template>
 
 <style scoped>
-.group-heading {
-  display: inline-flex;
+.test-line {
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  margin: 12px 0 0;
   font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-primary);
+  color: var(--ink-secondary);
 }
 
-.field-note {
-  font-size: 11.5px;
+.engines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.engines button {
+  width: calc(100% + 16px);
+  height: 36px;
+  margin: 0 -8px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13.5px;
+  color: var(--ink-primary);
+  text-align: left;
+}
+
+.engines button:hover {
+  background: var(--bg-hover);
+}
+
+.radio {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  transition: border 120ms var(--ease-out);
+}
+
+.engines button.active .radio {
+  border: 4.5px solid var(--ink-primary);
+}
+
+.engine-name {
+  flex: 1;
+}
+
+.engine-off {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.env-toggle {
+  margin-left: -8px;
   color: var(--ink-tertiary);
 }
 
-.saved-tag {
-  margin-left: 6px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--emerald);
+.env-toggle svg {
+  transition: transform 140ms var(--ease-out);
 }
 
-.divider {
-  height: 1px;
-  background: var(--border-subtle);
-  margin: 4px 0;
+.env-toggle .rot {
+  transform: rotate(90deg);
 }
 
-.engine-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.env {
+  position: relative;
+  margin-top: 10px;
 }
 
-.probe-banner {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
+.env pre {
+  margin: 0;
+  padding: 14px 16px;
   border-radius: var(--radius-sm);
-  font-size: 12.5px;
+  background: rgba(24, 24, 27, 0.035);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--ink-secondary);
+  overflow-x: auto;
 }
 
-.probe-banner.ok {
-  background: var(--emerald-soft);
-  color: var(--emerald);
-}
-
-.probe-banner.warn {
-  background: var(--amber-soft);
-  color: var(--amber);
-}
-
-.drawer-footer-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.env-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.env-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
 }
 </style>

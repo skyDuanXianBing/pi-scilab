@@ -200,7 +200,8 @@ const state: {
       tags: ["AI4SE", "Code Agent", "深度综述"],
       visibility: "lab_public",
       ownerId: "chen",
-      mdFilePath: "data/kb/lab/课题组综述-仓库级代码智能体与依赖图检索进展.md"
+      mdFilePath: "data/kb/lab/课题组综述-仓库级代码智能体与依赖图检索进展.md",
+      updatedAt: new Date(Date.now() - 259200000).toISOString()
     },
     {
       id: "kb_lab_flashattn",
@@ -211,7 +212,8 @@ const state: {
       tags: ["RTX 3090", "FlashAttention", "排错沉淀"],
       visibility: "lab_public",
       ownerId: "chen",
-      mdFilePath: "data/kb/lab/踩坑沉淀-单卡-rtx-3090-flashattention-nan.md"
+      mdFilePath: "data/kb/lab/踩坑沉淀-单卡-rtx-3090-flashattention-nan.md",
+      updatedAt: new Date(Date.now() - 86400000).toISOString()
     },
     {
       id: "kb_priv_chen",
@@ -222,7 +224,8 @@ const state: {
       tags: ["GRPO", "未公开Idea", "个人私密"],
       visibility: "private",
       ownerId: "chen",
-      mdFilePath: "data/kb/personal/chen/私密草稿-ast-grpo.md"
+      mdFilePath: "data/kb/personal/chen/私密草稿-ast-grpo.md",
+      updatedAt: new Date(Date.now() - 17280000).toISOString()
     },
     {
       id: "kb_priv_lin",
@@ -233,7 +236,8 @@ const state: {
       tags: ["vLLM", "推理优化", "个人精读"],
       visibility: "private",
       ownerId: "lin",
-      mdFilePath: "data/kb/personal/lin/个人精读-vllm-prefix-caching.md"
+      mdFilePath: "data/kb/personal/lin/个人精读-vllm-prefix-caching.md",
+      updatedAt: new Date(Date.now() - 432000000).toISOString()
     }
   ],
   kanbanTasks: [
@@ -774,7 +778,8 @@ export async function demoApiFetch(urlPath: string, options: RequestInit = {}): 
       tags: Array.isArray(body.tags) ? (body.tags as string[]) : ["科研笔记"],
       visibility: (body.visibility as KBEntry["visibility"]) || "lab_public",
       ownerId: memberId,
-      mdFilePath: `data/kb/${body.visibility === "lab_public" ? "lab" : "personal"}/note.md`
+      mdFilePath: `data/kb/${body.visibility === "lab_public" ? "lab" : "personal"}/note.md`,
+      updatedAt: new Date().toISOString()
     };
     state.kbEntries.unshift(entry);
     return { entry };

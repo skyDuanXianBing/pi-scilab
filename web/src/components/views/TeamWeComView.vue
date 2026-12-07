@@ -1,133 +1,204 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import {
-  Bot,
-  LifeBuoy,
-  Send,
-  Settings2,
-  Terminal,
-  Users
-} from "lucide-vue-next";
+import { computed, nextTick, ref } from "vue";
+import { ArrowUp, ChevronRight, Settings2 } from "lucide-vue-next";
 import SlideDrawer from "../SlideDrawer.vue";
+import MarkdownView from "../MarkdownView.vue";
 import { apiFetch } from "../../services/api";
 import { memberNameById, notify, refreshWorkspace, workspace } from "../../stores/workspace";
+import type { HelpRequestRecord, LabMember, WeComOutboxRecord } from "../../types/scilab";
+import { relativeTime } from "../../utils/format";
 
-const subTab = ref<"team" | "bot" | "outbox">("team");
-const helpDrawerOpen = ref(false);
-const wecomDrawerOpen = ref(false);
+type Tab = "help" | "members" | "bot" | "outbox";
 
-// Ask Help Form
-const helpTopic = ref("");
-const helpContext = ref("");
-const sendingHelp = ref(false);
+const TABS: Array<{ id: Tab; label: string }> = [
+  { id: "help", label: "求助" },
+  { id: "members", label: "成员" },
+  { id: "bot", label: "群机器人" },
+  { id: "outbox", label: "推送记录" }
+];
 
-// Bidirectional Bot Simulator
-const simInput = ref("@Pi-SciLab /mode lit repository-level code agent");
-const simRunning = ref(false);
-const simReplyTitle = ref("");
-const simReplyMd = ref("");
+const tab = ref<Tab>("help");
+const members = computed(() => workspace.bootstrap?.members || []);
 
-// WeCom Config
-const wcWebhook = ref("");
-const wcGroup = ref("AI算法实验室组会群");
-const wcCli = ref(false);
-const wcToken = ref("");
-const wcAesKey = ref("");
-const wcSecret = ref("");
-
-function openWeComConfig() {
-  const cfg = workspace.wecomConfig || {};
-  wcWebhook.value = String(cfg.webhookUrl || "");
-  wcGroup.value = String(cfg.targetGroup || "AI算法实验室组会群");
-  wcCli.value = Boolean(cfg.cliEnabled);
-  wcToken.value = "";
-  wcAesKey.value = "";
-  wcSecret.value = "";
-  wecomDrawerOpen.value = true;
+function avatarOf(id: string): string {
+  return members.value.find((m) => m.id === id)?.avatar || memberNameById(id).slice(0, 1);
 }
 
-async function submitHelp() {
-  if (!helpTopic.value.trim()) return;
-  sendingHelp.value = true;
+function stripEmoji(s: string): string {
+  return s.replace(/^[\p{Extended_Pictographic}\uFE0F\s]+/u, "");
+}
+
+/* ---------------- Help requests ---------------- */
+
+const helps = computed(() =>
+  [...workspace.helpRequests].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))
+);
+const openHelp = ref<HelpRequestRecord | null>(null);
+
+const askOpen = ref(false);
+const asking = ref(false);
+const askTopicInput = ref<HTMLInputElement | null>(null);
+const askTopic = ref("");
+const askContext = ref("");
+
+function openAsk() {
+  askTopic.value = "";
+  askContext.value = "";
+  askOpen.value = true;
+  void nextTick(() => askTopicInput.value?.focus());
+}
+
+async function submitAsk() {
+  if (!askTopic.value.trim() || asking.value) return;
+  asking.value = true;
   try {
     const res = await apiFetch<{ matchedMember?: { name: string } }>("/api/team/ask-help", {
       method: "POST",
       body: JSON.stringify({
         fromMemberId: workspace.memberId,
-        topic: helpTopic.value.trim(),
-        contextSummary: helpContext.value.trim()
+        topic: askTopic.value.trim(),
+        contextSummary: askContext.value.trim()
       })
     });
-    helpDrawerOpen.value = false;
-    helpTopic.value = "";
-    helpContext.value = "";
-    notify(`已匹配【${res.matchedMember?.name || "同门"}】并推送企业微信协助卡片`);
+    askOpen.value = false;
+    notify(`已转给 ${res.matchedMember?.name || "同门"}`);
+    tab.value = "help";
     await refreshWorkspace();
   } catch (err) {
     notify(err instanceof Error ? err.message : "提交失败");
   } finally {
-    sendingHelp.value = false;
+    asking.value = false;
   }
 }
 
-async function runSimCommand() {
-  if (!simInput.value.trim()) return;
-  simRunning.value = true;
+/* ---------------- Members ---------------- */
+
+const openMember = ref<LabMember | null>(null);
+
+/* ---------------- Bot ---------------- */
+
+const BOT_PRESETS = [
+  { label: "/mode lit", text: "/mode lit sparse attention" },
+  { label: "/kb", text: "/kb FlashAttention" },
+  { label: "/help", text: "/help GRPO 奖励坍塌" },
+  { label: "/sub", text: "/sub" },
+  { label: "/status", text: "/status" }
+];
+
+const botInput = ref("/mode lit repository-level code agent");
+const botRunning = ref(false);
+const botReply = ref<{ command: string; title: string; markdown: string } | null>(null);
+
+const status = computed(() => workspace.wecomStatus);
+const connected = computed(() => status.value && status.value.activeMode !== "local_preview");
+
+async function sendBot() {
+  if (!botInput.value.trim() || botRunning.value) return;
+  botRunning.value = true;
   try {
-    const res = await apiFetch<{
-      record: { command: string };
-      replyTitle: string;
-      replyMarkdown: string;
-    }>("/api/wecom/inbound", {
-      method: "POST",
-      body: JSON.stringify({
-        text: simInput.value.trim(),
-        source: "simulator",
-        pushReply: true
-      })
-    });
-    simReplyTitle.value = `${res.record.command} · ${res.replyTitle}`;
-    simReplyMd.value = res.replyMarkdown;
-    notify(`双向指令 ${res.record.command} 已执行并同步 Outbox`);
+    const res = await apiFetch<{ record: { command: string }; replyTitle: string; replyMarkdown: string }>(
+      "/api/wecom/inbound",
+      {
+        method: "POST",
+        body: JSON.stringify({ text: `@Pi-SciLab ${botInput.value.trim()}`, source: "simulator", pushReply: true })
+      }
+    );
+    botReply.value = {
+      command: res.record.command,
+      title: stripEmoji(res.replyTitle),
+      markdown: res.replyMarkdown
+    };
     await refreshWorkspace();
   } catch (err) {
     notify(err instanceof Error ? err.message : "执行失败");
   } finally {
-    simRunning.value = false;
+    botRunning.value = false;
   }
 }
 
-async function saveWeComConfig() {
+/* ---------------- Outbox ---------------- */
+
+const STATUS_LABELS: Record<string, string> = {
+  sent: "已送达",
+  failed: "失败",
+  simulated: "预览",
+  queued: "排队中"
+};
+
+const MODE_LABELS: Record<string, string> = {
+  local_preview: "本地预览",
+  webhook: "群机器人",
+  cli: "企业微信 CLI"
+};
+
+function statusDot(s: string): string {
+  if (s === "sent") return "ok";
+  if (s === "failed") return "bad";
+  return "";
+}
+
+const outbox = computed(() =>
+  [...workspace.wecomOutbox].sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""))
+);
+const openMsg = ref<WeComOutboxRecord | null>(null);
+
+async function sendTest() {
+  try {
+    const res = await apiFetch<{ receipt: { deliveryMode: string; status: string } }>("/api/wecom/test-push", {
+      method: "POST",
+      body: JSON.stringify({})
+    });
+    notify(`测试推送：${STATUS_LABELS[res.receipt.status] || res.receipt.status}`);
+    await refreshWorkspace();
+  } catch (err) {
+    notify(err instanceof Error ? err.message : "推送失败");
+  }
+}
+
+/* ---------------- WeCom config ---------------- */
+
+const configOpen = ref(false);
+const advancedOpen = ref(false);
+const cfg = ref({ webhook: "", group: "", cli: false, token: "", aesKey: "", secret: "" });
+
+const savedCfg = computed(() => (workspace.wecomConfig || {}) as Record<string, unknown>);
+
+function openConfig() {
+  const c = savedCfg.value;
+  cfg.value = {
+    webhook: String(c.webhookUrl || ""),
+    group: String(c.targetGroup || "AI算法实验室组会群"),
+    cli: Boolean(c.cliEnabled),
+    token: "",
+    aesKey: "",
+    secret: ""
+  };
+  advancedOpen.value = false;
+  configOpen.value = true;
+}
+
+function maskedHint(hasKey: string, maskKey: string): string {
+  return savedCfg.value[hasKey] ? `已配置 ${String(savedCfg.value[maskKey] || "")}`.trim() : "未配置";
+}
+
+async function saveConfig() {
   try {
     await apiFetch("/api/wecom/config", {
       method: "POST",
       body: JSON.stringify({
-        webhookUrl: wcWebhook.value.trim(),
-        targetGroup: wcGroup.value.trim(),
-        cliEnabled: wcCli.value,
-        callbackToken: wcToken.value.trim() || undefined,
-        encodingAesKey: wcAesKey.value.trim() || undefined,
-        botSecret: wcSecret.value.trim() || undefined
+        webhookUrl: cfg.value.webhook.trim(),
+        targetGroup: cfg.value.group.trim(),
+        cliEnabled: cfg.value.cli,
+        callbackToken: cfg.value.token.trim() || undefined,
+        encodingAesKey: cfg.value.aesKey.trim() || undefined,
+        botSecret: cfg.value.secret.trim() || undefined
       })
     });
-    wecomDrawerOpen.value = false;
-    notify("企业微信推送与回调配置已保存");
+    configOpen.value = false;
+    notify("已保存");
     await refreshWorkspace();
   } catch (err) {
     notify(err instanceof Error ? err.message : "保存失败");
-  }
-}
-
-async function sendTestPush() {
-  try {
-    const res = await apiFetch<{ receipt: { deliveryMode: string; status: string } }>(
-      "/api/wecom/test-push",
-      { method: "POST", body: JSON.stringify({}) }
-    );
-    notify(`测试推送完成：${res.receipt.deliveryMode} (${res.receipt.status})`);
-    await refreshWorkspace();
-  } catch (err) {
-    notify(err instanceof Error ? err.message : "推送失败");
   }
 }
 </script>
@@ -135,358 +206,501 @@ async function sendTestPush() {
 <template>
   <div class="view-container">
     <div class="page-header">
-      <div>
-        <h1 class="page-title">同门协同与企业微信</h1>
-      </div>
+      <h1 class="page-title">同门协作</h1>
       <div class="header-actions">
-        <button class="btn btn-secondary" type="button" @click="openWeComConfig">
-          <Settings2 :size="14" />
-          <span>企微通道配置</span>
+        <button class="icon-btn" type="button" title="企业微信" @click="openConfig">
+          <Settings2 :size="16" :stroke-width="1.6" />
         </button>
-        <button class="btn btn-primary" type="button" @click="helpDrawerOpen = true">
-          <LifeBuoy :size="14" />
-          <span>找同门帮忙</span>
-        </button>
+        <button class="btn btn-primary btn-sm" type="button" @click="openAsk">求助</button>
       </div>
     </div>
 
-    <div class="subtab-bar">
-      <div class="segmented">
-        <button class="segmented-item" :class="{ active: subTab === 'team' }" type="button" @click="subTab = 'team'">
-          <Users :size="13" />
-          <span>同门技能与求助 ({{ workspace.helpRequests.length }})</span>
-        </button>
-        <button class="segmented-item" :class="{ active: subTab === 'bot' }" type="button" @click="subTab = 'bot'">
-          <Bot :size="13" />
-          <span>群内 @机器人 双向联调</span>
-        </button>
-        <button class="segmented-item" :class="{ active: subTab === 'outbox' }" type="button" @click="subTab = 'outbox'">
-          <Terminal :size="13" />
-          <span>推送日志 Outbox ({{ workspace.wecomOutbox.length }})</span>
+    <div class="q-toolbar">
+      <div class="q-tabs" role="tablist">
+        <button
+          v-for="t in TABS"
+          :key="t.id"
+          type="button"
+          role="tab"
+          :class="{ active: tab === t.id }"
+          @click="tab = t.id"
+        >
+          {{ t.label }}
         </button>
       </div>
-
-      <button class="btn btn-secondary btn-sm" type="button" @click="sendTestPush">
-        <Send :size="13" />
-        <span>发送文献速递测试</span>
-      </button>
-    </div>
-
-    <!-- Subtab 1: Team Expertise & Help Feed -->
-    <div v-if="subTab === 'team'" class="team-grid">
-      <section>
-        <h2 class="sub-heading">课题组成员技能画像</h2>
-        <div class="member-list">
-          <article
-            v-for="m in workspace.bootstrap?.members || []"
-            :key="m.id"
-            class="surface-card"
-          >
-            <div class="member-top">
-              <span class="m-avatar">{{ m.avatar }}</span>
-              <div>
-                <div class="m-name">{{ m.name }}</div>
-                <div class="m-role">{{ m.role }}</div>
-              </div>
-            </div>
-            <p class="m-focus">{{ m.researchFocus }}</p>
-            <div class="tag-wrap">
-              <span v-for="s in m.skills" :key="s" class="tag tag-neutral">{{ s }}</span>
-            </div>
-          </article>
-        </div>
-      </section>
-
-      <section>
-        <h2 class="sub-heading">协同求助记录</h2>
-        <div class="help-feed">
-          <article v-for="h in workspace.helpRequests" :key="h.id" class="surface-card">
-            <div class="help-head">
-              <span class="tag tag-blue">
-                {{ memberNameById(h.fromMemberId) }} → @{{ memberNameById(h.targetMemberId) }}
-              </span>
-              <span class="tag tag-emerald">匹配：{{ h.matchedSkill }}</span>
-            </div>
-            <h3 class="help-topic">{{ h.topic }}</h3>
-            <p class="help-reply">{{ h.agentReply }}</p>
-          </article>
-        </div>
-      </section>
-    </div>
-
-    <!-- Subtab 2: Bidirectional @Bot Simulator -->
-    <div v-else-if="subTab === 'bot'" class="bot-shell">
-      <div class="surface-card">
-        <div class="help-head" style="margin-bottom: 10px">
-          <strong style="font-size: 14px">群内 @Pi-SciLab 指令联调台</strong>
-          <span class="tag tag-blue">
-            {{ workspace.wecomStatus?.callbackConfigured ? "已启用 SHA1+AES 加密回调" : "本地联调就绪" }}
-          </span>
-        </div>
-        <p class="m-focus" style="margin-bottom: 12px">
-          支持在企业微信群直接 `@机器人` 触发跨库检索、公共知识库查询与同门技能匹配求助。
-        </p>
-
-        <div class="preset-row">
-          <button class="btn btn-secondary btn-xs" type="button" @click="simInput = '@Pi-SciLab /mode lit sparse attention'">/mode lit</button>
-          <button class="btn btn-secondary btn-xs" type="button" @click="simInput = '@Pi-SciLab /kb FlashAttention'">/kb 查踩坑</button>
-          <button class="btn btn-secondary btn-xs" type="button" @click="simInput = '@Pi-SciLab /help GRPO 奖励坍塌'">/help 求助</button>
-          <button class="btn btn-secondary btn-xs" type="button" @click="simInput = '@Pi-SciLab /sub'">/sub 订阅</button>
-          <button class="btn btn-secondary btn-xs" type="button" @click="simInput = '@Pi-SciLab /status'">/status</button>
-        </div>
-
-        <form class="sim-form" @submit.prevent="runSimCommand">
-          <input v-model="simInput" class="input" type="text" required />
-          <button class="btn btn-primary" type="submit" :disabled="simRunning">
-            {{ simRunning ? "执行中..." : "发送指令" }}
-          </button>
-        </form>
-
-        <div v-if="simReplyMd" class="sim-reply-box">
-          <div class="sim-reply-title">{{ simReplyTitle }}</div>
-          <div class="md-reader">{{ simReplyMd }}</div>
-        </div>
+      <div v-if="tab === 'outbox'" class="q-toolbar-end">
+        <button class="q-text-btn" type="button" @click="sendTest">发送测试</button>
       </div>
     </div>
 
-    <!-- Subtab 3: WeCom Outbox Stream -->
-    <div v-else class="outbox-list">
-      <article v-for="msg in workspace.wecomOutbox" :key="msg.id" class="surface-card">
-        <div class="help-head" style="margin-bottom: 6px">
-          <strong>{{ msg.title }}</strong>
-          <span
-            class="tag"
-            :class="msg.status === 'sent' ? 'tag-emerald' : msg.status === 'failed' ? 'tag-rose' : 'tag-blue'"
-          >
-            {{ msg.deliveryMode }} · {{ msg.status }}
-          </span>
-        </div>
-        <div class="m-role" style="margin-bottom: 8px">
-          目标群：{{ msg.recipient }} · {{ new Date(msg.createdAt).toLocaleString() }}
-        </div>
-        <pre class="mono-box">{{ msg.markdownBody }}</pre>
-      </article>
-    </div>
+    <!-- Help -->
+    <section v-if="tab === 'help'">
+      <div
+        v-for="h in helps"
+        :key="h.id"
+        class="q-row"
+        role="button"
+        tabindex="0"
+        @click="openHelp = h"
+        @keydown.enter="openHelp = h"
+      >
+        <span class="q-row-title">{{ h.topic }}</span>
+        <span class="pair">
+          <span class="q-avatar" :title="memberNameById(h.fromMemberId)">{{ avatarOf(h.fromMemberId) }}</span>
+          <ChevronRight :size="12" :stroke-width="1.8" class="q-row-icon" />
+          <span class="q-avatar" :title="memberNameById(h.targetMemberId)">{{ avatarOf(h.targetMemberId) }}</span>
+        </span>
+        <span class="q-row-meta time">{{ relativeTime(h.createdAt) }}</span>
+      </div>
+      <div v-if="!helps.length" class="q-empty"><p>还没有求助</p></div>
+    </section>
 
-    <!-- Ask Help Drawer -->
-    <SlideDrawer
-      :open="helpDrawerOpen"
-      title="向课题组同门求助 (#41)"
-      @close="helpDrawerOpen = false"
-    >
-      <form class="form-stack" @submit.prevent="submitHelp">
-        <label class="field">
-          <span class="field-label">卡点或报错主题</span>
-          <input
-            v-model="helpTopic"
-            class="input"
-            type="text"
-            placeholder="如：vLLM 推理显存泄漏 或 GRPO 奖励函数坍塌"
-            required
-          />
-        </label>
-        <label class="field">
-          <span class="field-label">上下文与已尝试排查步骤</span>
-          <textarea
-            v-model="helpContext"
-            class="textarea"
-            rows="5"
-            placeholder="简述报错日志、RTX 3090 显存占用与已尝试的修复方案..."
-            required
-          />
-        </label>
-        <div style="display: flex; justify-content: flex-end; gap: 8px">
-          <button class="btn btn-ghost" type="button" @click="helpDrawerOpen = false">取消</button>
-          <button class="btn btn-primary" type="submit" :disabled="sendingHelp">匹配同门并推送</button>
-        </div>
+    <!-- Members -->
+    <section v-else-if="tab === 'members'">
+      <div
+        v-for="m in members"
+        :key="m.id"
+        class="q-row"
+        role="button"
+        tabindex="0"
+        @click="openMember = m"
+        @keydown.enter="openMember = m"
+      >
+        <span class="q-avatar">{{ m.avatar }}</span>
+        <span class="member-name">{{ m.name }}</span>
+        <span class="q-row-title member-focus">{{ m.researchFocus }}</span>
+        <span class="q-row-meta">{{ m.role.split("·")[0].trim() }}</span>
+      </div>
+    </section>
+
+    <!-- Bot -->
+    <section v-else-if="tab === 'bot'" class="bot">
+      <p class="bot-status">
+        <span class="q-dot" :class="connected ? 'ok' : ''" />
+        <span>{{ connected ? "已连接" : "本地预览" }}</span>
+        <span v-if="status?.targetGroup" class="bot-group">{{ status.targetGroup }}</span>
+      </p>
+
+      <form class="composer" @submit.prevent="sendBot">
+        <span class="mention">@Pi-SciLab</span>
+        <input v-model="botInput" type="text" placeholder="输入指令" />
+        <button class="send" type="submit" :disabled="botRunning || !botInput.trim()" aria-label="发送">
+          <span v-if="botRunning" class="spinner" />
+          <ArrowUp v-else :size="16" :stroke-width="2.2" />
+        </button>
       </form>
+
+      <div class="presets">
+        <button v-for="p in BOT_PRESETS" :key="p.label" class="q-text-btn mono" type="button" @click="botInput = p.text">
+          {{ p.label }}
+        </button>
+      </div>
+
+      <article v-if="botReply" class="reply">
+        <p class="reply-meta">
+          <code>{{ botReply.command }}</code> · {{ botReply.title }}
+        </p>
+        <MarkdownView :source="botReply.markdown" />
+      </article>
+    </section>
+
+    <!-- Outbox -->
+    <section v-else>
+      <div
+        v-for="msg in outbox"
+        :key="msg.id"
+        class="q-row"
+        role="button"
+        tabindex="0"
+        @click="openMsg = msg"
+        @keydown.enter="openMsg = msg"
+      >
+        <span class="q-dot" :class="statusDot(msg.status)" :title="STATUS_LABELS[msg.status] || msg.status" />
+        <span class="q-row-title">{{ stripEmoji(msg.title) }}</span>
+        <span class="q-row-meta">{{ msg.recipient }}</span>
+        <span class="q-row-meta time">{{ relativeTime(msg.createdAt) }}</span>
+      </div>
+      <div v-if="!outbox.length" class="q-empty"><p>还没有推送</p></div>
+    </section>
+
+    <!-- Help detail -->
+    <SlideDrawer :open="Boolean(openHelp)" width="580px" @close="openHelp = null">
+      <template #header>
+        <span v-if="openHelp" class="q-crumb">求助 · {{ openHelp.status === "answered" ? "已回复" : "处理中" }}</span>
+      </template>
+      <article v-if="openHelp">
+        <h2 class="q-title">{{ openHelp.topic }}</h2>
+        <dl class="q-props">
+          <dt>发起</dt>
+          <dd class="text who">
+            <span class="q-avatar">{{ avatarOf(openHelp.fromMemberId) }}</span>
+            {{ memberNameById(openHelp.fromMemberId) }}
+          </dd>
+          <dt>转给</dt>
+          <dd class="text who">
+            <span class="q-avatar">{{ avatarOf(openHelp.targetMemberId) }}</span>
+            {{ memberNameById(openHelp.targetMemberId) }}
+          </dd>
+          <dt>匹配技能</dt>
+          <dd class="text">{{ openHelp.matchedSkill }}</dd>
+        </dl>
+        <section v-if="openHelp.contextSummary" class="q-section">
+          <h3>背景</h3>
+          <p class="q-prose">{{ openHelp.contextSummary }}</p>
+        </section>
+        <section v-if="openHelp.agentReply" class="q-section">
+          <h3>回复</h3>
+          <MarkdownView :source="openHelp.agentReply" />
+        </section>
+      </article>
     </SlideDrawer>
 
-    <!-- WeCom Config Drawer -->
-    <SlideDrawer
-      :open="wecomDrawerOpen"
-      title="企业微信推送与回调配置"
-      width="500px"
-      @close="wecomDrawerOpen = false"
-    >
-      <form class="form-stack" @submit.prevent="saveWeComConfig">
-        <label class="field">
-          <span class="field-label">群机器人 Webhook URL</span>
-          <input
-            v-model="wcWebhook"
-            class="input"
-            type="url"
-            placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
-          />
-        </label>
-        <div class="form-grid-2">
-          <label class="field">
-            <span class="field-label">目标群组名称</span>
-            <input v-model="wcGroup" class="input" type="text" />
-          </label>
-          <label class="check-row" style="align-self: end; padding-bottom: 8px">
-            <input v-model="wcCli" type="checkbox" />
-            <span>优先调用官方 @wecom/cli</span>
-          </label>
+    <!-- Member detail -->
+    <SlideDrawer :open="Boolean(openMember)" width="520px" @close="openMember = null">
+      <template #header>
+        <span class="q-crumb">成员</span>
+      </template>
+      <article v-if="openMember">
+        <div class="profile">
+          <span class="q-avatar lg">{{ openMember.avatar }}</span>
+          <div>
+            <h2 class="q-title">{{ openMember.name }}</h2>
+            <p class="profile-role">{{ openMember.role }}</p>
+          </div>
         </div>
-        <div style="height: 1px; background: var(--border-subtle)" />
-        <div class="field-label">双向加密回调参数（回调路径：<code>/api/wecom/callback</code>）</div>
-        <div class="form-grid-2">
-          <label class="field">
-            <span class="field-label">Callback Token</span>
-            <input v-model="wcToken" class="input" type="password" placeholder="留空保持不变" />
-          </label>
-          <label class="field">
-            <span class="field-label">EncodingAESKey</span>
-            <input v-model="wcAesKey" class="input" type="password" placeholder="43 位 Base64" />
-          </label>
+        <dl class="q-props top flush">
+          <dt>方向</dt>
+          <dd class="text">{{ openMember.researchFocus }}</dd>
+          <dt>擅长</dt>
+          <dd class="text">
+            <ul class="skills">
+              <li v-for="s in openMember.skills" :key="s">{{ s }}</li>
+            </ul>
+          </dd>
+        </dl>
+      </article>
+    </SlideDrawer>
+
+    <!-- Outbox detail -->
+    <SlideDrawer :open="Boolean(openMsg)" width="620px" @close="openMsg = null">
+      <template #header>
+        <span v-if="openMsg" class="q-crumb">
+          <span class="q-dot" :class="statusDot(openMsg.status)" />
+          {{ STATUS_LABELS[openMsg.status] || openMsg.status }} · {{ MODE_LABELS[openMsg.deliveryMode] || openMsg.deliveryMode }}
+        </span>
+      </template>
+      <article v-if="openMsg">
+        <h2 class="q-title">{{ stripEmoji(openMsg.title) }}</h2>
+        <p class="profile-role">{{ openMsg.recipient }} · {{ relativeTime(openMsg.createdAt) }}</p>
+        <MarkdownView class="msg-body" :source="openMsg.markdownBody" />
+      </article>
+    </SlideDrawer>
+
+    <!-- Ask -->
+    <SlideDrawer :open="askOpen" width="560px" @close="askOpen = false">
+      <template #header>
+        <span class="q-crumb">求助</span>
+      </template>
+      <div @keydown.meta.enter="submitAsk" @keydown.ctrl.enter="submitAsk">
+        <input
+          ref="askTopicInput"
+          v-model="askTopic"
+          class="q-title-input"
+          type="text"
+          placeholder="遇到了什么问题？"
+        />
+        <textarea
+          v-model="askContext"
+          class="q-body-input ask-body"
+          rows="8"
+          placeholder="补充报错信息和已经尝试过的办法"
+        />
+      </div>
+      <template #footer>
+        <button class="btn btn-ghost btn-sm" type="button" @click="askOpen = false">取消</button>
+        <button class="btn btn-primary btn-sm" type="button" :disabled="!askTopic.trim() || asking" @click="submitAsk">
+          {{ asking ? "匹配中…" : "发送" }}
+        </button>
+      </template>
+    </SlideDrawer>
+
+    <!-- WeCom config -->
+    <SlideDrawer :open="configOpen" width="540px" @close="configOpen = false">
+      <template #header>
+        <span class="q-crumb">企业微信</span>
+      </template>
+      <div>
+        <dl class="q-props flush">
+          <dt>Webhook</dt>
+          <dd>
+            <input v-model="cfg.webhook" class="q-prop-input mono" type="url" placeholder="粘贴群机器人地址" />
+          </dd>
+          <dt>群名称</dt>
+          <dd>
+            <input v-model="cfg.group" class="q-prop-input" type="text" />
+          </dd>
+          <dt>官方 CLI</dt>
+          <dd>
+            <button
+              class="q-switch"
+              :class="{ on: cfg.cli }"
+              type="button"
+              role="switch"
+              :aria-checked="cfg.cli"
+              @click="cfg.cli = !cfg.cli"
+            />
+          </dd>
+        </dl>
+
+        <div class="q-section adv">
+          <button class="q-text-btn adv-toggle" type="button" @click="advancedOpen = !advancedOpen">
+            <ChevronRight :size="13" :stroke-width="1.8" :class="{ rot: advancedOpen }" />
+            群内 @ 回调
+          </button>
+          <dl v-if="advancedOpen" class="q-props flush">
+            <dt>Token</dt>
+            <dd>
+              <input
+                v-model="cfg.token"
+                class="q-prop-input mono"
+                type="password"
+                :placeholder="maskedHint('hasCallbackToken', 'callbackTokenMasked')"
+              />
+            </dd>
+            <dt>AES Key</dt>
+            <dd>
+              <input
+                v-model="cfg.aesKey"
+                class="q-prop-input mono"
+                type="password"
+                :placeholder="maskedHint('hasEncodingAesKey', 'encodingAesKeyMasked')"
+              />
+            </dd>
+            <dt>Secret</dt>
+            <dd>
+              <input
+                v-model="cfg.secret"
+                class="q-prop-input mono"
+                type="password"
+                :placeholder="maskedHint('hasBotSecret', 'botSecretMasked')"
+              />
+            </dd>
+          </dl>
         </div>
-        <label class="field">
-          <span class="field-label">Bot Bridge Secret（可选）</span>
-          <input v-model="wcSecret" class="input" type="password" placeholder="用于 X-SciLab-Bot-Secret" />
-        </label>
-        <div style="display: flex; justify-content: flex-end; gap: 8px">
-          <button class="btn btn-ghost" type="button" @click="wecomDrawerOpen = false">取消</button>
-          <button class="btn btn-primary" type="submit">保存配置</button>
-        </div>
-      </form>
+      </div>
+      <template #footer>
+        <button class="btn btn-ghost btn-sm" type="button" @click="configOpen = false">取消</button>
+        <button class="btn btn-primary btn-sm" type="button" @click="saveConfig">保存</button>
+      </template>
     </SlideDrawer>
   </div>
 </template>
 
 <style scoped>
-.subtab-bar {
-  display: flex;
+.pair {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 18px;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
-.sub-heading {
-  margin: 0 0 12px;
-  font-size: 13.5px;
-  font-weight: 600;
+.time {
+  width: 72px;
+  text-align: right;
+}
+
+.member-name {
+  width: 72px;
+  flex-shrink: 0;
+  font-size: 14px;
+  color: var(--ink-primary);
+}
+
+.member-focus {
+  font-size: 13px;
+  color: var(--ink-tertiary);
+}
+
+.who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.profile {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 28px;
+}
+
+.profile-role {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--ink-tertiary);
+}
+
+.skills {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.msg-body {
+  margin-top: 28px;
+  padding-top: 28px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.ask-body {
+  margin-top: 20px;
+}
+
+/* ---------- Bot ---------- */
+.bot {
+  max-width: 760px;
+}
+
+.bot-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+  font-size: 13px;
   color: var(--ink-secondary);
 }
 
-.team-grid {
-  display: grid;
-  grid-template-columns: 1fr 1.1fr;
-  gap: 20px;
+.bot-group {
+  color: var(--ink-muted);
 }
 
-.member-list,
-.help-feed,
-.outbox-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.bot-group::before {
+  content: "·";
+  margin-right: 8px;
 }
 
-.surface-card {
-  padding: 15px 17px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-
-.member-top {
+.composer {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 8px;
+  height: 52px;
+  padding: 0 10px 0 18px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 26px;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-xs);
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
 }
 
-.m-avatar {
+.composer:focus-within {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 4px rgba(24, 24, 27, 0.035);
+}
+
+.mention {
+  flex-shrink: 0;
+  font-size: 14px;
+  color: var(--ink-tertiary);
+}
+
+.composer input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 14.5px;
+  color: var(--ink-primary);
+}
+
+.send {
   width: 32px;
   height: 32px;
+  flex-shrink: 0;
+  border: none;
   border-radius: 50%;
-  background: var(--bg-subtle);
-  color: var(--ink-primary);
-  font-weight: 600;
+  background: var(--ink-primary);
+  color: #fff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
-.m-name {
-  font-size: 13.5px;
-  font-weight: 600;
+.send:disabled {
+  opacity: 0.3;
+  cursor: default;
 }
 
-.m-role {
+.spinner {
+  width: 13px;
+  height: 13px;
+  border: 1.8px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 10px;
+  padding-left: 10px;
+}
+
+.presets .mono {
+  font-family: var(--font-mono);
   font-size: 12px;
   color: var(--ink-tertiary);
 }
 
-.m-focus {
-  margin: 0 0 10px;
+.reply {
+  margin-top: 36px;
+}
+
+.reply-meta {
+  margin: 0 0 14px;
   font-size: 12.5px;
-  color: var(--ink-secondary);
+  color: var(--ink-tertiary);
 }
 
-.tag-wrap {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
+.reply-meta code {
+  font-family: var(--font-mono);
 }
 
-.help-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+/* ---------- Config ---------- */
+.adv {
+  margin-top: 20px;
+  padding-top: 16px;
 }
 
-.help-topic {
-  margin: 8px 0 4px;
-  font-size: 14px;
-  font-weight: 600;
+.adv-toggle {
+  margin-left: -8px;
+  margin-bottom: 4px;
+  color: var(--ink-tertiary);
 }
 
-.help-reply {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--ink-secondary);
+.adv-toggle svg {
+  transition: transform 140ms var(--ease-out);
 }
 
-.bot-shell {
-  max-width: 780px;
-}
-
-.preset-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-
-.sim-form {
-  display: flex;
-  gap: 8px;
-}
-
-.sim-reply-box {
-  margin-top: 14px;
-  padding: 14px 16px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-sidebar);
-  border: 1px solid var(--border-subtle);
-}
-
-.sim-reply-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--accent);
-  margin-bottom: 8px;
+.adv-toggle .rot {
+  transform: rotate(90deg);
 }
 
 @media (max-width: 900px) {
-  .team-grid {
-    grid-template-columns: 1fr;
+  .member-focus,
+  .time {
+    display: none;
   }
 }
 </style>
